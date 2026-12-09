@@ -18,7 +18,15 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-# Bake the separation model into the image so the first song doesn't wait on a download.
+RUN pip install --no-deps audio-separator==0.49.1
+
+# Bake the separation models into the image so the first song doesn't wait on a download.
+# Mel-Band RoFormer vocals by Kimberley Jensen (MIT, huggingface.co/KimberleyJSN/melbandroformer),
+# fetched through audio-separator, which also brings the matching config. Checked against known hashes.
+RUN python -c "from audio_separator.separator import Separator; Separator(model_file_dir='/models/separator', output_dir='/tmp').load_model(model_filename='vocals_mel_band_roformer.ckpt')" \
+ && echo "87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e  /models/separator/vocals_mel_band_roformer.ckpt" | sha256sum -c - \
+ && echo "b958b29c8f7195f0d86bee6759a33980db675c4ecaf2fcaa80fa125828e6cd38  /models/separator/vocals_mel_band_roformer.yaml" | sha256sum -c -
+# Demucs, still there for SEPARATOR=demucs
 RUN python -c "from demucs.pretrained import get_model; get_model('htdemucs')"
 
 # Lead/backing vocal split: UVR-MDX-NET Karaoke 2 (MIT, trained by the Ultimate Vocal Remover

@@ -1007,7 +1007,7 @@ def put_vrp(value: list = Body(...)):
 @app.get("/api/health")
 def health():
     import yt_dlp
-    return {"ok": True, "version": VERSION, "built": BUILT, "yt_dlp": yt_dlp.version.__version__, "demucs_model": pipeline.DEMUCS_MODEL,
+    return {"ok": True, "version": VERSION, "built": BUILT, "yt_dlp": yt_dlp.version.__version__, "separator": pipeline.SEPARATOR_ID, "demucs_model": pipeline.DEMUCS_MODEL,
             "lyrics_transcription": "groq" if lyrics.GROQ_KEY else "off",
             "crepe_model": pipeline.CREPE_MODEL, "queue": pipeline._jobs.qsize()}
 

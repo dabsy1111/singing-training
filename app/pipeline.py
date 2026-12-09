@@ -2,7 +2,7 @@
 
 Steps for each song:
   1. fetch     - yt-dlp (or the uploaded file) -> source.wav
-  2. separate  - Demucs htdemucs, two stems   -> vocals.wav + no_vocals.wav
+  2. separate  - Mel-Band RoFormer (or Demucs) -> vocals.wav + no_vocals.wav
   3. lead      - UVR-MDX-NET Karaoke 2 on the vocal stem -> lead.wav + backing.wav
                  (band.mp3 and backing.mp3 are kept apart too, for separate faders)
                  (harmonies, doubles and gang vocals go back into the music)
@@ -38,8 +38,13 @@ LEAD_SPLIT = os.environ.get("LEAD_SPLIT", "1") == "1"     # split lead from back
 KARAOKE_MODEL = Path(os.environ.get("KARAOKE_MODEL", "/models/UVR_MDXNET_KARA_2.onnx"))
 NOTE_MODEL = os.environ.get("NOTE_MODEL", "game_checked")  # game_checked (GAME notes the pitch line backs up) | game | contour (notes from the pitch line)
 GAME_MODEL = Path(os.environ.get("GAME_MODEL", "/models/GAME-1.0.3-small-onnx"))
-ANALYSIS_VERSION = 4   # 3: GAME notes + loudness curve; 4: GAME notes checked against the pitch line. bump when re-analysing would give a better melody
+ANALYSIS_VERSION = 5   # 3: GAME notes + loudness curve; 4: GAME notes checked against the pitch line; 5: RoFormer separation. bump when re-analysing would give a better melody
 DEMUCS_MODEL = os.environ.get("DEMUCS_MODEL", "htdemucs")  # htdemucs | htdemucs_ft | mdx_extra
+# Vocals/music split. roformer = Mel-Band RoFormer (Kim), the most accurate on the Rock Band chart test;
+# demucs = DEMUCS_MODEL, about 5x faster. Any other value is an audio-separator model filename.
+ROFORMERS = {"roformer": "vocals_mel_band_roformer.ckpt"}
+SEPARATOR = os.environ.get("SEPARATOR", "roformer").strip() or "roformer"
+SEPARATOR_ID = DEMUCS_MODEL if SEPARATOR == "demucs" else ROFORMERS.get(SEPARATOR, SEPARATOR)
 THREADS = int(os.environ.get("PROCESS_THREADS", str(os.cpu_count() or 4)))
 PLAYBACK_RATE = 32000   # matches the AudioContext rate the browser uses
 HOP_S = 0.01            # 100 pitch frames per second
@@ -100,9 +105,9 @@ def process(song_id: str, job: dict):
     if job.get("lookup_notes"):
         return lookup_notes_job(song_id, d)
     split_wanted = split_backing_wanted()
-    if (job.get("unsplit") or (job.get("reanalyse") and not split_wanted)) and is_split(d):
+    if (job.get("unsplit") or (job.get("reanalyse") and not split_wanted and not needs_separating(d))) and is_split(d):
         return unsplit(song_id, d)
-    if job.get("reanalyse") and can_renote(d) and split_wanted:
+    if job.get("reanalyse") and can_renote(d) and split_wanted and not needs_separating(d):
         return renote(song_id, d)
 
     if not src.exists():
@@ -129,7 +134,10 @@ def process(song_id: str, job: dict):
 
     vocals, accomp = d / "vocals.wav", d / "no_vocals.wav"
     if not (vocals.exists() and accomp.exists()):
-        stage(song_id, f"Splitting vocals from music (Demucs, ~{max(1, round(duration / 60 * 0.6))} min on CPU)")
+        if SEPARATOR == "demucs":
+            stage(song_id, f"Splitting vocals from music (Demucs, ~{max(1, round(duration / 60 * 0.6))} min on CPU)")
+        else:
+            stage(song_id, f"Splitting vocals from music (RoFormer, ~{max(1, round(duration / 60 * 1.6))} min on CPU)")
         separate(src, d)
 
     if cut_part(song_id, d, src, vocals, accomp, duration):   # songbook pick: keep just a verse and chorus
@@ -151,6 +159,7 @@ def process(song_id: str, job: dict):
     analysis["v"] = ANALYSIS_VERSION
     analysis["lead_split"] = lead_split
     analysis["pitch_model"] = PITCH_MODEL
+    analysis["separator"] = SEPARATOR_ID
     analysis["backing"] = backing is not None   # band.mp3 + backing.mp3 exist, for a separate fader
     if old.get("key") and old["key"].get("detected") is False:
         analysis["key"] = old["key"]    # keep a key the user set by hand
@@ -421,11 +430,22 @@ def can_renote(d: Path) -> bool:
     return an.get("v", 1) >= 2 and bool(an.get("lead_split")) and bool(an.get("backing"))
 
 
+def needs_separating(d: Path) -> bool:
+    """The song was split by an older separator and the original audio is still here to split again."""
+    if not (d / "source.wav").exists():
+        return False
+    try:
+        an = json.loads((d / "analysis.json").read_text())
+    except (OSError, ValueError):
+        return True
+    return an.get("separator", "htdemucs") != SEPARATOR_ID
+
+
 def renote(song_id: str, d: Path):
     old = json.loads((d / "analysis.json").read_text())
     stage(song_id, "Finding the vocal melody")
     analysis = analyse_vocals(d / "vocals.mp3")
-    for k in ("duration", "lead_split", "backing", "key", "vocal_fixes", "audio_rev"):
+    for k in ("duration", "lead_split", "backing", "key", "vocal_fixes", "audio_rev", "separator"):
         if k in old:
             analysis[k] = old[k]
     analysis["v"] = ANALYSIS_VERSION
@@ -872,6 +892,13 @@ def run(cmd):
 # --------------------------------------------------------------------------
 
 def separate(src: Path, d: Path):
+    if SEPARATOR != "demucs":
+        env = dict(os.environ, OMP_NUM_THREADS=str(THREADS))
+        p = subprocess.run([sys.executable, "-m", "app.roformer", str(src), str(d), SEPARATOR_ID],
+                           capture_output=True, text=True, env=env, cwd=str(Path(__file__).parent.parent))
+        if p.returncode != 0 or not (d / "vocals.wav").exists():
+            raise PipelineError("Vocal separation failed: " + (p.stderr or p.stdout)[-1500:])
+        return
     out = d / "sep"
     cmd = [sys.executable, "-m", "demucs.separate", "-n", DEMUCS_MODEL, "--two-stems", "vocals",
            "-d", "cpu", "-j", "1", "-o", str(out), str(src)]

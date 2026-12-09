@@ -1213,7 +1213,7 @@ route(/^\/$/, async () => {
         <span class="pill ${song.status}">${song.status === 'processing' ? 'working' : song.status}</span>
         ${song.status === 'ready' ? `<a class="btn primary" href="#/song/${song.id}">Sing</a>` : ''}
         ${song.status === 'error' ? `<button data-retry>Retry</button>` : ''}
-        ${song.outdated && song.status === 'ready' ? `<button data-reanalyse title="Re-analyse with the newer melody finder" aria-label="Re-analyse">↻</button>` : ''}
+        ${song.outdated && song.status === 'ready' ? `<button data-reanalyse title="Re-analyse with the newer vocal separator" aria-label="Re-analyse">↻</button>` : ''}
         <button data-rename title="Rename" aria-label="Rename">✎</button>
         <button data-del class="danger" title="Delete">✕</button>
         </div>
@@ -1221,7 +1221,7 @@ route(/^\/$/, async () => {
     const old = songs.filter(x => x.outdated && x.status === 'ready');
     $('#outdated').innerHTML = old.length ? `
       <div class="card row">
-        <span class="grow small">${old.length === 1 ? '1 song was' : `${old.length} songs were`} worked out with an older melody finder. The new one splits the tune into one note per sung syllable and adds the singer's loudness line. Songs from the last few days only redo the melody (about a minute each); older ones are split again too. Lyrics, scores and a key you set yourself are kept.</span>
+        <span class="grow small">${old.length === 1 ? '1 song was' : `${old.length} songs were`} split with the older vocal separator. The new one (RoFormer) pulls the voice out of the band more cleanly, so the melody finder catches more of the real notes, most of all on loud rock songs. Each song is split again, which takes a few minutes per minute of song. Lyrics, scores and a key you set yourself are kept.</span>
         <button data-reall>Re-analyse ${old.length === 1 ? 'it' : 'all'}</button>
       </div>` : '';
     const noBack = songs.filter(x => x.no_backing && x.status === 'ready');

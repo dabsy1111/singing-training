@@ -13,3 +13,12 @@ requests
 openai==3.55.1
 anthropic==2.10.0
 mido==1.3.3
+# RoFormer vocal separation: audio-separator itself is installed with --no-deps in the Dockerfile
+# (its full dependency list pulls in GPU and ONNX-conversion extras this app doesn't use)
+beartype==0.18.5
+rotary-embedding-torch==0.6.5
+ml_collections==1.1.0
+pydub==0.25.1
+audioop-lts==0.2.2
+audioread==3.1.0
+samplerate==0.1.0
