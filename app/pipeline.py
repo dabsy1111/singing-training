@@ -345,7 +345,7 @@ def part_lyrics(d: Path, notes: list) -> bool:
              for l in part["lines"] if l["t1"] + shift > 0.3 and l["t0"] < part["end"] - 0.5]
     if not lines:
         return False
-    lyrics.save(d, {"source": "lrclib", "synced": True, "lines": lines, "offset": lyrics.best_offset(lines, notes, search=4.0),
+    lyrics.save(d, {"source": "chart" if part.get("chart_lyrics") else "lrclib", "synced": True, "lines": lines, "offset": lyrics.best_offset(lines, notes, search=4.0),
                     "match": {"artist": part.get("artist"), "track": part.get("title"), "id": part.get("lrclib"),
                               "duration": part.get("lrc_duration"), "part": part.get("label")}})
     return True
@@ -469,10 +469,20 @@ def note_query(song_id: str, d: Path) -> dict:
                 clip0 = float(part["clip"][0])
         except ValueError:
             pass
+    encore = None
+    bp = d / "book.json"
+    if bp.exists():    # added from Find songs: the songbook knows the artist, title and official chart
+        try:
+            book = json.loads(bp.read_text())
+            if (book["artist"], book["title"]) not in hyps:
+                hyps.insert(0, (book["artist"], book["title"]))
+            encore = book.get("chart")
+        except (ValueError, KeyError):
+            pass
     for h in lyrics.guesses(title, meta):
         if h not in hyps:
             hyps.append(h)
-    return {"video": video_id(url), "hyps": hyps[:4], "title": title, "clip0": clip0}
+    return {"video": video_id(url), "hyps": hyps[:4], "title": title, "clip0": clip0, "encore": encore}
 
 
 def apply_note_choice(analysis: dict, found: dict, choice: str | None = None) -> dict | None:

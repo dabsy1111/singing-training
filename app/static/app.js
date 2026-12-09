@@ -1306,7 +1306,9 @@ route(/^\/find$/, async () => {
     <div class="row seg" id="levels" role="tablist">
       ${['all', 'easy', 'medium', 'hard'].map(l => `<button data-l="${l}" role="tab">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}
     </div>
+    <input id="findq" type="search" placeholder="Search ${data.songs.length} songs by title or artist" autocomplete="off" style="width:100%;margin:8px 0">
     <div id="list" class="songs"></div>
+    <button id="more" hidden style="width:100%;margin-bottom:12px"></button>
     <details class="card" id="stretchBox"><summary></summary><div class="songs" id="stretch" style="margin-top:10px"></div></details>
     <div class="card small dim" id="about"></div>`;
   const shiftText = r => r.shift === 0 ? 'Fits your range as it is'
@@ -1331,15 +1333,26 @@ route(/^\/find$/, async () => {
   const partLen = r => Math.round(r.part.end - r.part.start + 5);   // plus the lead-in and tail the server keeps
   const sortKey = r => [DIFF_ORDER[r.difficulty], FIT_ORDER[r.fit], Math.abs(r.shift), r.high - r.low];
   const cmp = (a, b) => { const x = sortKey(a), y = sortKey(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]; return a.title.localeCompare(b.title); };
+  const PAGE = 40;
+  let shown = PAGE, query = '';
+  const fold = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, '');
   function draw() {
     $('#levels').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.l === level));
     const pick = r => level === 'all' || r.difficulty === level;
-    const inside = data.songs.filter(r => (r.fit === 'fits' || r.fit === 'key') && pick(r)).sort(cmp);
-    const near = data.songs.filter(r => r.fit === 'stretch' && pick(r)).sort(cmp);
-    $('#list').innerHTML = inside.length ? inside.map(card).join('') : `<p class="dim">Nothing at this level fits ${noteName(lo)}–${noteName(hi)} yet. Check the songs just outside your range below, or widen your range on the Range page.</p>`;
+    const words = fold(query).split(' ').filter(Boolean);
+    const hit = r => words.every(w => fold(`${r.title} ${r.artist}`).includes(w));
+    // searching looks through every song, even ones outside your range
+    const inside = words.length ? data.songs.filter(r => hit(r) && pick(r)).sort((a, b) => FIT_ORDER[a.fit] - FIT_ORDER[b.fit] || cmp(a, b))
+      : data.songs.filter(r => (r.fit === 'fits' || r.fit === 'key') && pick(r)).sort(cmp);
+    const near = words.length ? [] : data.songs.filter(r => r.fit === 'stretch' && pick(r)).sort(cmp);
+    $('#list').innerHTML = inside.length ? inside.slice(0, shown).map(card).join('')
+      : words.length ? `<p class="dim">No songs match “${esc(query)}”${level === 'all' ? '' : ` at this level`}.</p>`
+      : `<p class="dim">Nothing at this level fits ${noteName(lo)}–${noteName(hi)} yet. Check the songs just outside your range below, or widen your range on the Range page.</p>`;
+    $('#more').hidden = inside.length <= shown;
+    $('#more').textContent = `Show more (${inside.length - shown} left)`;
     $('#stretchBox').hidden = !near.length;
     $('#stretchBox summary').textContent = `Just outside your range (${near.length}): try these as your range grows`;
-    $('#stretch').innerHTML = near.map(card).join('');
+    $('#stretch').innerHTML = near.slice(0, 60).map(card).join('') + (near.length > 60 ? `<p class="small dim">…and ${near.length - 60} more. Search to find a particular one.</p>` : '');
     const first = data.songs.filter(r => r.difficulty === 'easy' && r.fit === 'fits' && !r.song_id).sort(cmp)[0]
       || data.songs.filter(r => r.difficulty === 'easy' && r.fit === 'key' && !r.song_id).sort(cmp)[0];
     $('#startHere').innerHTML = first ? `Start here: <b>${esc(first.title)}</b> by ${esc(first.artist)} (${esc(first.why.split(';')[0].replace(/\.$/, ''))}).` : '';
@@ -1347,7 +1360,9 @@ route(/^\/find$/, async () => {
   $('#about').innerHTML = `<b>How the levels are set.</b> ${Object.entries(data.levels).map(([k, v]) => `<span class="lvl ${k}">${k}</span> ${esc(v)}`).join(' ')}
     <p>${esc(data.note)} Each song's difficulty is our rating from its range, tempo and phrasing, checked against these lists: ${Object.values(data.sources).map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>`).join(' · ')}.
     Music shifted more than ${data.max_shift} semitones starts to sound odd, so songs that would need more are left out.</p>`;
-  $('#levels').onclick = e => { const b = e.target.closest('button'); if (!b) return; level = b.dataset.l; try { sessionStorage.setItem('vl-find-level', level); } catch { /* ignore */ } draw(); };
+  $('#levels').onclick = e => { const b = e.target.closest('button'); if (!b) return; level = b.dataset.l; shown = PAGE; try { sessionStorage.setItem('vl-find-level', level); } catch { /* ignore */ } draw(); };
+  $('#findq').oninput = e => { query = e.target.value; shown = PAGE; draw(); };
+  $('#more').onclick = () => { shown += PAGE; draw(); };
   view.onclick = async e => {
     const btn = e.target.closest('[data-add]'); if (!btn) return;
     const id = btn.closest('.find').dataset.id, r = data.songs.find(x => x.id === id);
@@ -1456,7 +1471,8 @@ function setupLyrics(id, P, song) {
     if (!L) return 'No lyrics yet';
     const who = L.match?.artist ? `${L.match.artist} – ${L.match.track}` : '';
     const src = L.source === 'groq' ? 'Transcribed by Whisper, may have mistakes'
-      : L.source === 'lrclib' ? `From LRCLIB${who ? ': ' + who : ''}` : 'Your lyrics';
+      : L.source === 'lrclib' ? `From LRCLIB${who ? ': ' + who : ''}`
+      : L.source === 'chart' ? `From the Rock Band chart${who ? ': ' + who : ''}` : 'Your lyrics';
     return src + (L.edited ? ' · edited' : '') + (L.synced ? '' : ' · not timed, scroll by hand');
   };
   function render() {

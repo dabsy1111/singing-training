@@ -265,8 +265,11 @@ def songbook():
     for s in book["songs"]:
         t, kind, miss = songbook_fit(s["low"], s["high"], rlo, rhi)
         have = lib.get(s["yt"])
-        rows.append({**s, "shift": t, "fit": kind, "outside": miss,
-                     "song_id": have["id"] if have else None, "status": have["status"] if have else None})
+        row = {**s, "shift": t, "fit": kind, "outside": miss,
+               "song_id": have["id"] if have else None, "status": have["status"] if have else None}
+        if s.get("part", {}).get("lines"):    # chart lyrics for the cut; the page doesn't need them
+            row["part"] = {k: v for k, v in s["part"].items() if k != "lines"}
+        rows.append(row)
     return {"range": [rlo, rhi], "max_shift": MAX_KEY_SHIFT, "note": book.get("note"),
             "sources": book.get("sources", {}), "levels": book.get("levels", {}), "songs": rows}
 
@@ -290,9 +293,11 @@ def songbook_add(book_id: str, body: SongbookAdd | None = None):
     part = s.get("part") if not whole else None
     title = f"{s['artist']} – {s['title']}" + (f" ({part['label'][0].lower() + part['label'][1:]})" if part else "")
     db.add_song(song_id, title[:200], f"https://www.youtube.com/watch?v={s['yt']}")
+    d = pipeline.song_dir(song_id)
+    d.mkdir(parents=True, exist_ok=True)
+    # who and what it is, and which official chart to try first for the notes
+    (d / "book.json").write_text(json.dumps({"id": s["id"], "artist": s["artist"], "title": s["title"], "chart": s.get("chart")}))
     if part:
-        d = pipeline.song_dir(song_id)
-        d.mkdir(parents=True, exist_ok=True)
         (d / "part.json").write_text(json.dumps({**part, "artist": s["artist"], "title": s["title"]}))
     if t and kind in ("key", "stretch"):
         trs = db.get_kv("songbook-tr", {}) or {}

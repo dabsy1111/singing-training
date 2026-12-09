@@ -439,8 +439,26 @@ def src_usdb(q: dict) -> list[dict]:
     return out
 
 
+def _encore_url(s: dict) -> str:
+    enc = int(s.get("encoderVersion") or 0)
+    return (f"https://files.enchor.us/{'' if enc == 0 else f'charts/v{enc}/'}{s['md5']}"
+            f"{'_novideo' if s.get('hasVideoBackground') else ''}.sng")
+
+
 def src_encore(q: dict) -> list[dict]:
     seen, rows = set(), []
+    if q.get("encore"):     # the official chart the songbook picked for this song
+        try:
+            r = http().post("https://api.enchor.us/search/advanced", json={
+                "hash": {"value": q["encore"], "exact": True, "exclude": False}, "instrument": None,
+                "difficulty": None, "drumType": None, "page": 1}, timeout=20)
+            r.raise_for_status()
+            for s in r.json().get("data") or []:
+                if s.get("md5") == q["encore"]:
+                    seen.add(s["md5"])
+                    rows.append((2.0, s))     # always among the candidates, ahead of name matches
+        except (requests.RequestException, ValueError) as e:
+            log.info("encore chart %s: %s", q["encore"], e)
     for a, t in q["hyps"][:2]:
         r = http().post("https://api.enchor.us/search", json={
             "search": f"{a} {t}".strip(), "page": 1, "instrument": None, "difficulty": None, "drumType": None,
@@ -456,11 +474,8 @@ def src_encore(q: dict) -> list[dict]:
     for sc, s in rows[:3]:
         if sc < 0.78:
             break
-        enc = int(s.get("encoderVersion") or 0)
-        url = (f"https://files.enchor.us/{'' if enc == 0 else f'charts/v{enc}/'}{s['md5']}"
-               f"{'_novideo' if s.get('hasVideoBackground') else ''}.sng")
         try:
-            notes = parse_rb_vocals(read_sng(url))
+            notes = parse_rb_vocals(read_sng(_encore_url(s)))
         except (Unavailable, OSError, ValueError, EOFError) as e:
             log.info("encore %s: %s", s.get("md5"), e)
             continue
