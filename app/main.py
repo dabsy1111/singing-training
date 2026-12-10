@@ -45,6 +45,10 @@ async def cache_headers(request, call_next):
         resp.headers.setdefault("Cache-Control", "no-store")
     elif request.url.path.startswith("/media/songs/"):
         resp.headers.setdefault("Cache-Control", "no-cache")   # the editor can rebuild a song's audio
+    # Sign-in redirects must never be cached: a cached "/ → /login" bounces you
+    # back to the sign-in page after a correct password.
+    if 300 <= resp.status_code < 400 or resp.status_code == 401 or request.url.path.startswith(("/login", "/logout")):
+        resp.headers["Cache-Control"] = "no-store"
     return resp
 
 
@@ -1027,6 +1031,11 @@ def login_form():
 @app.post("/login")
 def login(request: Request, password: str = Form("")):
     return auth.handle_login(request, password, version=VERSION)
+
+
+@app.get("/login/check")
+def login_check(request: Request):
+    return auth.handle_check(request, version=VERSION)
 
 
 @app.get("/logout")

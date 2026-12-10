@@ -20,7 +20,7 @@ log = logging.getLogger("auth")
 PASSWORD = os.environ.get("VL_PASSWORD", "")
 COOKIE = "vl_session"
 MAX_AGE = 30 * 86400
-PUBLIC = {"/login", "/logout", "/static/style.css", "/api/health", "/favicon.ico"}
+PUBLIC = {"/login", "/login/check", "/logout", "/static/style.css", "/api/health", "/favicon.ico"}
 
 _secret = b""
 _fails: dict[str, list[float]] = {}
@@ -115,10 +115,26 @@ def handle_login(request: Request, password: str, version: str = ""):
         time.sleep(1)
         return login_page("Wrong password.", version)
     _fails.pop(ip, None)
-    resp = RedirectResponse("/", status_code=303)
+    # Go via /login/check: if the cookie didn't come back, say so instead of
+    # silently showing the sign-in page again.
+    resp = RedirectResponse("/login/check", status_code=303)
     resp.set_cookie(COOKIE, _token(), max_age=MAX_AGE, httponly=True, samesite="lax",
                     secure=request.url.scheme == "https")
     return resp
+
+
+COOKIE_HELP = ("Your password was right, but this browser didn't keep the sign-in cookie. "
+               "On iPhone: Settings › Apps › Safari, turn off Block All Cookies, and don't use a Private tab. "
+               "If it still happens, purge the Cloudflare cache for this site and check no Cache Rule "
+               "caches everything here.")
+
+
+def handle_check(request: Request, version: str = ""):
+    if not PASSWORD or _valid(request.cookies.get(COOKIE)):
+        return RedirectResponse("/", status_code=303)
+    log.warning("login ok but no valid cookie came back from %s (cookie header %s)",
+                client_ip(request), "present" if request.headers.get("cookie") else "missing")
+    return login_page(COOKIE_HELP, version)
 
 
 def handle_logout():
