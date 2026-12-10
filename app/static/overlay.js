@@ -29,7 +29,7 @@ async function songTakes(el, songId) {
   el.innerHTML = `<h2>Your takes</h2><div class="card table-wrap"><table>
     ${runs.map(r => `<tr><td class="small">${fmtDate(r.created)}</td><td class="small dim">${esc(ovlBits(r.title))}</td>
       <td>${r.score == null ? '–' : Math.round(r.score) + '%'}</td>
-      <td class="row" style="justify-content:flex-end"><button data-overlay="${r.id}">🎧 Over the song</button></td></tr>`).join('')}
+      <td class="row" style="justify-content:flex-end"><button data-overlay="${r.id}">Over the song</button></td></tr>`).join('')}
     </table><p class="small dim">Plays your recording over the original, lined up, so you can hear where you and the singer differ.</p></div>`;
   el.onclick = e => { const b = e.target.closest('[data-overlay]'); if (b) openOverlay(+b.dataset.overlay); };
 }
@@ -40,7 +40,7 @@ async function openOverlay(runId) {
   stopOverlay();
   const wrap = document.createElement('div');
   wrap.className = 'modal';
-  wrap.innerHTML = `<div class="card ovl"><div class="row"><h2 class="grow" style="margin:0">Loading your take…</h2><button data-a="close" aria-label="Close">✕</button></div></div>`;
+  wrap.innerHTML = `<div class="card ovl"><div class="row"><h2 class="grow" style="margin:0">Loading your take…</h2><button data-a="close" aria-label="Close" class="ico">${ico('x')}</button></div></div>`;
   document.body.appendChild(wrap);
   const player = OVL = new OverlayPlayer(wrap);
   wrap.addEventListener('click', e => { if (e.target === wrap || e.target.closest('[data-a="close"]')) { if (OVL === player) OVL = null; player.close(); } });
@@ -87,10 +87,10 @@ class OverlayPlayer {
     const bits = [ovlBits(run.title), run.score == null ? '' : `${Math.round(run.score)}%`, fmtDate(run.created)].filter(Boolean).join(' · ');
     const m = this.mix, slider = (k, label) => `<label>${label} <input type="range" min="0" max="1.5" step="0.05" data-v="${k}" value="${m[k]}"></label>`;
     this.wrap.querySelector('.card').innerHTML = `
-      <div class="row"><h2 class="grow" style="margin:0">${esc(run.title.replace(/\s*\([^()]*\)\s*$/, ''))}</h2><button data-a="close" aria-label="Close">✕</button></div>
+      <div class="row"><h2 class="grow" style="margin:0">${esc(run.title.replace(/\s*\([^()]*\)\s*$/, ''))}</h2><button data-a="close" aria-label="Close" class="ico">${ico('x')}</button></div>
       <p class="dim small" style="margin:4px 0 10px">${esc(bits)}</p>
       <div class="row ovl-transport">
-        <button class="primary" data-a="play">▶ Play</button>
+        <button class="primary" data-a="play">Play</button>
         <input type="range" class="grow" data-a="seek" min="${this.start}" max="${this.end}" step="0.05" value="${this.pos}" aria-label="Position">
         <span class="small dim" data-a="time"></span>
       </div>
@@ -160,7 +160,7 @@ class OverlayPlayer {
     }
     this.pan();
     this.T0 = T0; this.p0 = p; this.playing = true;
-    this.q('play').textContent = '❚❚ Pause';
+    this.q('play').textContent = 'Pause';
   }
 
   // Your take on its own, so the timing slider can move it while the song keeps playing.
@@ -184,7 +184,7 @@ class OverlayPlayer {
     if (!this.playing) return;
     this.pos = this.now();
     this.stopNodes();
-    this.q && (this.q('play').textContent = '▶ Play');
+    this.q && (this.q('play').textContent = 'Play');
   }
 
   stopNodes() {

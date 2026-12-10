@@ -41,7 +41,7 @@
       </details>
       <div id="edBusy"></div>
       <div class="controls ed-bar">
-        <button class="primary" id="edPlay">▶ Play</button>
+        <button class="primary" id="edPlay">Play</button>
         <label><input type="checkbox" id="mLead" checked> Lead vocal</label>
         ${an?.backing ? '<label><input type="checkbox" id="mBack" checked> Backing vocals</label>' : ''}
         <label><input type="checkbox" id="mBand"> Music</label>
@@ -243,7 +243,7 @@
         const a = Math.max(n.t0, from);
         PL.nodes.push(...playTone(ctx, tg, n.midi + tune, PL.startCtx + a - from, Math.max(0.06, Math.min(n.t1, to) - a), 0.16));
       }
-      PL.only = !!only; PL.playing = true; $('#edPlay').textContent = '■ Stop';
+      PL.only = !!only; PL.playing = true; $('#edPlay').textContent = 'Stop';
       clearTimeout(PL.timer); PL.timer = setTimeout(() => stop(true), (to - from + 0.25) * 1000);
     }
     function stop(ended = false) {
@@ -252,7 +252,7 @@
       PL.playing = false; clearTimeout(PL.timer);
       PL.nodes.forEach(n => { try { n.stop(); } catch { /* done */ } });
       PL.master?.disconnect(); PL.nodes = [];
-      $('#edPlay') && ($('#edPlay').textContent = '▶ Play');
+      $('#edPlay') && ($('#edPlay').textContent = 'Play');
     }
     for (const [elId, k] of [['mLead', 'lead'], ['mBack', 'back'], ['mBand', 'band'], ['mTone', 'tone']]) {
       const el = $('#' + elId); if (!el) continue;
@@ -375,11 +375,11 @@
       for (const f of fixes) if (f.t1 >= ta && f.t0 <= tb) { g.fillStyle = FIX_INFO[f.mode].col + '0.12)'; g.fillRect(X(f.t0), lt, X(f.t1) - X(f.t0), LANE); }
       if (range) { g.fillStyle = 'rgba(122,162,255,0.12)'; g.fillRect(X(range.a), lt, X(range.b) - X(range.a), LANE); }
       g.font = '10px system-ui'; g.textBaseline = 'top';
-      g.fillStyle = '#7aa2ff'; g.fillText('lead', 4, lt + 3);
+      g.fillStyle = '#0a84ff'; g.fillText('lead', 4, lt + 3);
       if (an.backing) { g.fillStyle = '#f5b14c'; g.fillText('backing', 4, lt + 15); }
       else { g.fillStyle = 'rgba(200,205,220,0.6)'; g.fillText(an.lead_split ? 'backing vocals are mixed into the music for this song' : 'every voice is in the guide vocal for this song', GUT + 30, lt + 3); }
       // note names
-      g.fillStyle = '#0f1116'; g.fillRect(0, pt, GUT, ph);
+      g.fillStyle = '#111113'; g.fillRect(0, pt, GUT, ph);
       g.save(); g.beginPath(); g.rect(0, pt, GUT, ph); g.clip();
       g.font = '10px system-ui'; g.textBaseline = 'middle';
       for (let m = mLo; m <= mHi; m++) {
@@ -544,7 +544,7 @@
         const one = list.length === 1 ? list[0] : null;
         const names = [...new Set(list.map(n => noteName(n.midi)))];
         html += `<div class="card ed-card"><div class="row"><b class="grow">${one ? `${noteName(one.midi)} · ${fmtT(one.t0)}–${fmtT(one.t1)}` : `${list.length} notes (${names.slice(0, 4).join(', ')}${names.length > 4 ? '…' : ''})`}</b>
-          <button data-a="hearSel">▶ Hear</button><button data-a="selNone" title="Deselect (Esc)">✕</button></div>
+          <button data-a="hearSel">Hear</button><button data-a="selNone" title="Deselect (Esc)" aria-label="Deselect" class="ico">${ico('x')}</button></div>
           <div class="ed-btns">
             <span class="ed-grp"><span class="dim small">Pitch</span><button data-a="up">▲</button><button data-a="down">▼</button><button data-a="octUp" title="An octave up">8va ▲</button><button data-a="octDown" title="An octave down">8va ▼</button><button data-a="fit" title="Move to what the singer sang (the grey line)">Fit to line</button></span>
             <span class="ed-grp"><span class="dim small">Time</span><button data-a="left" title="Earlier">◀</button><button data-a="right" title="Later">▶</button>
@@ -554,9 +554,9 @@
       }
       if (range) {
         const n = notes.filter(inRange).length;
-        html += `<div class="card ed-card"><div class="row"><b class="grow">Range ${fmtT(range.a)}–${fmtT(range.b)} <span class="dim small">(${n} note${n === 1 ? '' : 's'})</span></b><button data-a="clearRange" title="Clear the range">✕</button></div>
+        html += `<div class="card ed-card"><div class="row"><b class="grow">Range ${fmtT(range.a)}–${fmtT(range.b)} <span class="dim small">(${n} note${n === 1 ? '' : 's'})</span></b><button data-a="clearRange" title="Clear the range" aria-label="Clear the range" class="ico">${ico('x')}</button></div>
           <div class="ed-btns">
-            <span class="ed-grp"><span class="dim small">Listen</span><button data-a="hearRange">▶ As set above</button><button data-a="hearLead">Lead only</button>${an.backing ? '<button data-a="hearBack">Backing only</button>' : ''}</span>
+            <span class="ed-grp"><span class="dim small">Listen</span><button data-a="hearRange">As set above</button><button data-a="hearLead">Lead only</button>${an.backing ? '<button data-a="hearBack">Backing only</button>' : ''}</span>
             <span class="ed-grp"><span class="dim small">Notes</span><button data-a="selRange">Select them</button><button data-a="fitRange">Fit to line</button><button data-a="octUpRange">8va ▲</button><button data-a="octDownRange">8va ▼</button><button data-a="resetRange" title="Put back the notes the melody finder found here">Detected notes</button><button data-a="delRange" class="danger">Delete</button></span>
           </div>
           ${an.backing ? `<div class="ed-vox"><span class="dim small">The vocals here are really…</span>
@@ -650,7 +650,7 @@
       if (!fixes.length) { el.innerHTML = ''; return; }
       el.innerHTML = `<div class="card"><b>Lead/backing fixes</b>
         ${fixes.map((f, i) => `<div class="row ed-fix"><i style="background:${FIX_INFO[f.mode].col}0.9)"></i><span class="grow">${fmtT(f.t0)}–${fmtT(f.t1)} · ${esc(FIX_INFO[f.mode].label)}</span>
-          <button data-show="${i}">Show</button><button data-undo="${i}" title="Remove this fix">✕</button></div>`).join('')}
+          <button data-show="${i}">Show</button><button data-undo="${i}" title="Remove this fix" aria-label="Remove this fix" class="ico">${ico('x')}</button></div>`).join('')}
         <p class="dim small" style="margin-bottom:0">Removing a fix puts back what the separator made there and finds the melody again in that stretch.</p></div>`;
       el.querySelectorAll('button').forEach(b => { b.disabled = busy; });
       el.onclick = e => {

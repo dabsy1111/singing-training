@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0e1015">
+<meta name="theme-color" content="#0b0b0c">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Vocal Lab">
 <title>Vocal Lab</title>
@@ -12,39 +12,17 @@
 <body>
 <header class="top">
   <a href="#/" class="brand">Vocal&nbsp;Lab</a>
-
-  <nav class="main-nav" aria-label="Primary">
-    <a href="#/" data-nav="songs">Songs</a>
-    <a href="#/lessons" data-nav="lessons">Lessons</a>
-    <details class="nav-group" id="practiceMenu">
-      <summary>Practice</summary>
-      <div class="nav-pop">
-        <a href="#/drills" data-nav="drills">Warm-ups</a>
-        <a href="#/ear" data-nav="ear">Ear training</a>
-        <a href="#/range" data-nav="range">Range &amp; tuner</a>
-        <a href="#/find" data-nav="find">Find songs</a>
-      </div>
-    </details>
-    <a href="#/history" data-nav="history">Progress</a>
+  <nav class="tabs" aria-label="Sections">
+    <a href="#/" data-nav="songs"><svg class="i" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>Songs</a>
+    <a href="#/lessons" data-nav="lessons"><svg class="i" viewBox="0 0 24 24"><path d="M4 19.5V5a2 2 0 0 1 2-2h14v15H6.5A2.5 2.5 0 0 0 4 20.5 2.5 2.5 0 0 0 6.5 23H20"/></svg>Lessons</a>
+    <a href="#/practice" data-nav="practice"><svg class="i" viewBox="0 0 24 24"><path d="M2 12h3l3-8 4 16 3-8h7"/></svg>Practice</a>
+    <a href="#/history" data-nav="history"><svg class="i" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Progress</a>
   </nav>
-
-  <div class="top-utils">
-    <button id="micBtn" class="micbtn" type="button" data-state="off" title="Start the microphone">🎤 <span>Mic</span><b><i></i></b></button>
-    <a href="/coach" class="util-pill">Coach β</a>
-    <a href="#/settings" data-nav="settings" class="util-icon" aria-label="Settings" title="Settings">⚙</a>
-    <a href="/logout" id="logout" class="util-icon" hidden>Sign out</a>
-  </div>
+  <button id="micBtn" class="micbtn" type="button" data-state="off" title="Start the microphone"><svg class="i" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg><span>Mic</span><b><i></i></b></button>
+  <a href="#/settings" data-nav="settings" class="iconbtn" aria-label="Settings" title="Settings"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></a>
 </header>
-
 <main id="view"></main>
 <div id="toast" hidden></div>
-
-<script>
-document.addEventListener('click', e => {
-  const m = document.getElementById('practiceMenu');
-  if (m && m.open && (!m.contains(e.target) || e.target.closest('a'))) m.open = false;
-});
-</script>
 <script src="/static/mic-filter.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/editor.js"></script>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#14161c">
+<meta name="theme-color" content="#0b0b0c">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Vocal Coach">
 <title>Vocal Lab · AI Coach</title>
@@ -13,15 +13,19 @@
 <body>
 <header class="top">
   <a href="/" class="brand">Vocal&nbsp;Lab</a>
-  <nav>
-    <a href="/">← Main app</a>
-    <a href="/coach" class="on">AI Coach β</a>
+  <nav class="tabs" aria-label="Sections">
+    <a href="/#/" data-nav="songs"><svg class="i" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>Songs</a>
+    <a href="/#/lessons" data-nav="lessons"><svg class="i" viewBox="0 0 24 24"><path d="M4 19.5V5a2 2 0 0 1 2-2h14v15H6.5A2.5 2.5 0 0 0 4 20.5 2.5 2.5 0 0 0 6.5 23H20"/></svg>Lessons</a>
+    <a href="/#/practice" data-nav="practice" class="on"><svg class="i" viewBox="0 0 24 24"><path d="M2 12h3l3-8 4 16 3-8h7"/></svg>Practice</a>
+    <a href="/#/history" data-nav="history"><svg class="i" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Progress</a>
   </nav>
 </header>
 <main class="coach">
+  <p class="dim small" style="margin:0"><a href="/#/practice">Practice</a> › AI coach (beta)</p>
+  <h1>AI coach</h1>
   <section class="card live" aria-label="Live pitch">
     <div class="row">
-      <button id="mic" class="primary">🎤 Start mic</button>
+      <button id="mic" class="primary">Start mic</button>
       <span id="micInfo" class="dim small">Your voice is analysed on this device. Audio is never uploaded.</span>
     </div>
     <div class="readout">
@@ -55,7 +59,7 @@
   </section>
 
   <section class="card chat" aria-label="Coach chat">
-    <div class="row"><h2 class="grow">Coach</h2><span id="model" class="pill"></span></div>
+    <div class="row"><h2 class="grow">Coach</h2><span id="model" class="dim small"></span></div>
     <div id="notConfigured" class="err" hidden>The coach is off: add ANTHROPIC_API_KEY (or OPENAI_API_KEY) to the stack's .env and redeploy.</div>
     <div id="log" class="log" aria-live="polite"></div>
     <form id="ask" class="row">

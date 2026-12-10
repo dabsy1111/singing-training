@@ -15,6 +15,36 @@ const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStar
 const fmtDate = t => new Date(t * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
+// Line icons (24 px grid, stroke follows the text colour), used instead of emoji and symbol characters.
+const ICONS = {
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  redo: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/>',
+  back: '<path d="M19 20 9 12l10-8zM5 19V5"/>',
+  play: '<path class="f" d="M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z"/>',
+  left: '<path d="m15 18-6-6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  skip: '<path d="M5 12h12M13 6l6 6-6 6"/>',
+  dot: '<circle class="f" cx="12" cy="12" r="5"/>',
+  more: '<circle class="f" cx="5" cy="12" r="2"/><circle class="f" cx="12" cy="12" r="2"/><circle class="f" cx="19" cy="12" r="2"/>',
+};
+// iOS-style action sheet: resolves with the chosen key, or null.
+function sheet(title, actions) {
+  return new Promise(resolve => {
+    const m = document.createElement('div'); m.className = 'modal sheet';
+    m.innerHTML = `<div class="sheet-box"><div class="sheet-group">${title ? `<div class="sheet-title">${esc(title)}</div>` : ''}${actions.map(a =>
+      `<button data-k="${esc(a.key)}"${a.danger ? ' class="danger"' : ''}>${esc(a.label)}</button>`).join('')}</div>
+      <div class="sheet-group"><button data-k="" class="sheet-cancel">Cancel</button></div></div>`;
+    const done = k => { m.remove(); resolve(k || null); };
+    m.onclick = e => { const b = e.target.closest('[data-k]'); if (b) done(b.dataset.k); else if (e.target === m) done(null); };
+    document.body.appendChild(m);
+  });
+}
+const ico = (name, cls = '') => `<svg class="i${name === 'play' || name === 'dot' || name === 'more' ? ' fill' : ''}${cls ? ' ' + cls : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+
 function toast(msg, ms = 3500) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms);
@@ -966,7 +996,7 @@ function coachSuggestion(sug, currentLessonId) {
   const same = sug.lessonId === currentLessonId;
   d.innerHTML = same
     ? `<span class="pill">Coach suggests</span> <span class="small">Give this lesson another go${sug.reason ? `: ${esc(sug.reason)}` : '.'}</span>`
-    : `<a class="btn primary" href="#/lesson/${esc(sug.lessonId)}">Next: ${esc(sug.lessonId)} ${esc(sug.title)} ▸</a>${sug.reason ? `<span class="dim small">${esc(sug.reason)}</span>` : ''}`;
+    : `<a class="btn primary" href="#/lesson/${esc(sug.lessonId)}">Next: ${esc(sug.lessonId)} ${esc(sug.title)}</a>${sug.reason ? `<span class="dim small">${esc(sug.reason)}</span>` : ''}`;
   return d;
 }
 
@@ -988,7 +1018,7 @@ async function coachPanel(host, body) {
     if (sugEl) box.appendChild(sugEl);
     if (r.notesAdded?.length) {
       const n = document.createElement('p'); n.className = 'small dim';
-      n.textContent = r.notesAdded.map(x => `📝 Remembered: ${x.note}`).join(' · ');
+      n.textContent = r.notesAdded.map(x => `Remembered: ${x.note}`).join(' · ');
       box.appendChild(n);
     }
     const f = document.createElement('form');
@@ -1126,7 +1156,7 @@ function timingCheck() {
           if (t >= end) return done();
           if (t < t0) beatEl.textContent = '·';
           else if (t < start) beatEl.textContent = String(Math.floor((t - t0) / CHECK_BEAT) + 1);
-          else beatEl.textContent = '♪';   // no per-beat flashing: it would run ahead of Bluetooth audio
+          else beatEl.textContent = '•';   // no per-beat flashing: it would run ahead of Bluetooth audio
           requestAnimationFrame(tick);
         };
         tick();
@@ -1182,17 +1212,16 @@ window.addEventListener('hashchange', render);
 route(/^\/$/, async () => {
   view.innerHTML = `
     <h1>Songs</h1>
-    <div class="card">
+    <div class="card addsong">
       <form id="yt" class="row">
         <input class="grow" type="url" name="url" placeholder="Paste a YouTube link" required>
-        <button class="primary">Add song</button>
+        <button class="primary">Add</button>
       </form>
-      <div class="row small dim" style="margin-top:10px">
-        <span>or</span>
-        <label class="btn"><input type="file" id="upl" accept="audio/*,video/*" hidden>Upload an audio file</label>
-        <span>Vocals get split from the music and the melody is worked out for you. A 4-minute song takes a few minutes.</span>
+      <div class="row small">
+        <a href="#/find">Find songs for your range</a>
+        <span class="dim">·</span>
+        <label style="color:var(--accent);cursor:pointer"><input type="file" id="upl" accept="audio/*,video/*" hidden>Upload a file</label>
       </div>
-      <div class="small" style="margin-top:10px">Not sure what to sing? <a href="#/find">Find songs that suit your range →</a></div>
     </div>
     <div id="outdated"></div>
     <div id="list" class="songs"></div>`;
@@ -1200,41 +1229,39 @@ route(/^\/$/, async () => {
   let timer = null;
   const s = await settings();
   const cs = typeof course === 'function' ? await course().catch(() => ({})) : {};
+  let songsNow = [];
   async function refresh() {
-    const songs = await api('/api/songs');
+    const songs = songsNow = await api('/api/songs');
     list.innerHTML = songs.length ? songs.map(song => `
       <div class="card song" data-id="${song.id}">
         <div class="grow">
-          <div class="title" title="${esc(song.title)}">${esc(song.title)}${cs.courseSong === song.id && !cs.songsPassed?.[song.id] ? ' <span class="pill processing">learning</span>' : ''}</div>
-          <div class="small dim">${song.duration ? fmtTime(song.duration) + ' · ' : ''}${song.note_low != null ? `${noteName(song.note_low)}–${noteName(song.note_high)}` + fitHint(song, s) : esc(song.stage || '')}</div>
+          <div class="title" title="${esc(song.title)}">${esc(song.title)}</div>
+          <div class="small dim">${song.status !== 'ready' ? `<span class="pill ${song.status}">${song.status === 'processing' ? 'Working' : song.status === 'queued' ? 'Queued' : song.status === 'error' ? 'Failed' : esc(song.status)}</span> · ` : ''}${cs.courseSong === song.id && !cs.songsPassed?.[song.id] ? '<span class="pill processing">Course song</span> · ' : ''}${song.duration ? fmtTime(song.duration) + ' · ' : ''}${song.note_low != null ? `${noteName(song.note_low)}–${noteName(song.note_high)}` + fitHint(song, s) : esc(song.stage || '')}</div>
           ${song.error ? `<div class="err">${esc(song.error)}</div>` : ''}
         </div>
         <div class="actions">
-        <span class="pill ${song.status}">${song.status === 'processing' ? 'working' : song.status}</span>
         ${song.status === 'ready' ? `<a class="btn primary" href="#/song/${song.id}">Sing</a>` : ''}
         ${song.status === 'error' ? `<button data-retry>Retry</button>` : ''}
-        ${song.outdated && song.status === 'ready' ? `<button data-reanalyse title="Re-analyse with the newer vocal separator" aria-label="Re-analyse">↻</button>` : ''}
-        <button data-rename title="Rename" aria-label="Rename">✎</button>
-        <button data-del class="danger" title="Delete">✕</button>
+        <button class="ico" data-more title="More" aria-label="More for ${esc(song.title)}">${ico('more')}</button>
         </div>
       </div>`).join('') : `<p class="dim">No songs yet. Paste a YouTube link above.</p>`;
     const old = songs.filter(x => x.outdated && x.status === 'ready');
     $('#outdated').innerHTML = old.length ? `
       <div class="card row">
-        <span class="grow small">${old.length === 1 ? '1 song was' : `${old.length} songs were`} split with the older vocal separator. The new one (RoFormer) pulls the voice out of the band more cleanly, so the melody finder catches more of the real notes, most of all on loud rock songs. Each song is split again, which takes a few minutes per minute of song. Lyrics, scores and a key you set yourself are kept.</span>
+        <span class="grow small dim">${old.length === 1 ? '1 song uses' : `${old.length} songs use`} the older vocal separator. Re-analysing gives cleaner melody notes; lyrics, scores and your key are kept.</span>
         <button data-reall>Re-analyse ${old.length === 1 ? 'it' : 'all'}</button>
       </div>` : '';
     const noBack = songs.filter(x => x.no_backing && x.status === 'ready');
     if (!old.length && noBack.length) $('#outdated').innerHTML = `
       <div class="card row">
-        <span class="grow small">${noBack.length === 1 ? '1 song has' : `${noBack.length} songs have`} the backing vocals mixed into the music. Re-analyse to give them their own volume slider (a few minutes per song; lyrics, scores and your key are kept).</span>
+        <span class="grow small dim">${noBack.length === 1 ? '1 song has' : `${noBack.length} songs have`} backing vocals mixed into the music. Split them out to get their own slider.</span>
         <button data-split>Split ${noBack.length === 1 ? 'it' : 'them'}</button>
       </div>`;
     const noLook = songs.filter(x => x.no_lookup && x.status === 'ready');
     if (!old.length && !noBack.length && noLook.length) $('#outdated').innerHTML = `
       <div class="card row">
-        <span class="grow small">Melody notes can now come from karaoke and rhythm-game charts, which people wrote out note by note. ${noLook.length === 1 ? '1 song hasn’t' : `${noLook.length} songs haven’t`} been looked up yet (under a minute each, nothing else changes).</span>
-        <button data-look>Look up ${noLook.length === 1 ? 'it' : 'all'}</button>
+        <span class="grow small dim">${noLook.length === 1 ? '1 song hasn’t' : `${noLook.length} songs haven’t`} been checked against karaoke charts for hand-written melody notes.</span>
+        <button data-look>Check ${noLook.length === 1 ? 'it' : 'all'}</button>
       </div>`;
     const look = $('#outdated [data-look]');
     if (look) look.onclick = async () => {
@@ -1251,27 +1278,30 @@ route(/^\/$/, async () => {
     const busy = songs.some(x => x.status === 'queued' || x.status === 'processing');
     clearTimeout(timer); if (busy) timer = setTimeout(refresh, 3000);
   }
-  list.onclick = async e => {
-    const card = e.target.closest('.song'); if (!card) return;
+  async function act(k, card) {
     const id = card.dataset.id;
-    if (e.target.closest('[data-rename]')) {
+    if (k === 'rename') {
       const cur = card.querySelector('.title').textContent;
       const name = prompt('Song name', cur);
-      if (name && name.trim() && name.trim() !== cur) {
-        try { await api(`/api/songs/${id}`, { method: 'PATCH', json: { title: name.trim() } }); } catch (err) { toast(err.message); }
-        refresh();
-      }
-    } else if (e.target.closest('[data-del]')) {
+      if (!name || !name.trim() || name.trim() === cur) return;
+      try { await api(`/api/songs/${id}`, { method: 'PATCH', json: { title: name.trim() } }); } catch (err) { toast(err.message); }
+    } else if (k === 'del') {
       if (!confirm('Delete this song and its audio?')) return;
       try { await api(`/api/songs/${id}`, { method: 'DELETE' }); } catch (err) { toast(err.message); }
-      refresh();
-    } else if (e.target.closest('[data-reanalyse]')) {
-      try { await api(`/api/songs/${id}/reanalyse`, { method: 'POST' }); } catch (err) { toast(err.message); }
-      refresh();
-    } else if (e.target.closest('[data-retry]')) {
-      try { await api(`/api/songs/${id}/retry`, { method: 'POST' }); } catch (err) { toast(err.message); }
-      refresh();
-    }
+    } else if (k === 'reanalyse' || k === 'retry') {
+      try { await api(`/api/songs/${id}/${k}`, { method: 'POST' }); } catch (err) { toast(err.message); }
+    } else return;
+    refresh();
+  }
+  list.onclick = async e => {
+    const card = e.target.closest('.song'); if (!card) return;
+    if (e.target.closest('[data-retry]')) return act('retry', card);
+    if (!e.target.closest('[data-more]')) return;
+    const song = songsNow.find(x => x.id === card.dataset.id) || {};
+    act(await sheet(card.querySelector('.title').textContent, [
+      { key: 'rename', label: 'Rename' },
+      ...(song.status === 'ready' ? [{ key: 'reanalyse', label: song.outdated ? 'Re-analyse with the newer separator' : 'Re-analyse' }] : []),
+      { key: 'del', label: 'Delete song', danger: true }]), card);
   };
   $('#yt').onsubmit = async e => {
     e.preventDefault();
@@ -1324,7 +1354,7 @@ route(/^\/find$/, async () => {
         <div class="small" style="margin-top:4px">${esc(r.why)}${r.rated.length ? ` <span class="dim">Recommended by ${ratedLinks(r)}.</span>` : ''}</div>
       </div>
       <div class="actions">
-        <a class="btn" href="https://www.youtube.com/watch?v=${esc(r.yt)}" target="_blank" rel="noopener" title="Listen on YouTube">▶ YouTube</a>
+        <a class="btn ghost" href="https://www.youtube.com/watch?v=${esc(r.yt)}" target="_blank" rel="noopener" title="Listen on YouTube">YouTube</a>
         ${r.song_id ? (r.status === 'ready' ? `<a class="btn primary" href="#/song/${r.song_id}">Sing</a>` : `<a class="pill ${esc(r.status)}" href="#/">${r.status === 'error' ? 'error, see Songs' : 'added · processing'}</a>`)
           : r.part ? `<button class="primary" data-add title="${esc(r.part.label)}">Add part (${fmtTime(partLen(r))})</button><button data-add="whole" title="The whole track${r.duration ? `, ${fmtTime(r.duration)}` : ''}">Whole song</button>`
           : `<button class="primary" data-add>Add to my songs</button>`}
@@ -1378,7 +1408,7 @@ route(/^\/find$/, async () => {
   };
   draw();
   cleanup = () => { view.onclick = null; };
-}, 'find');
+}, 'songs');
 
 function fitHint(song, s) {
   if (song.note_low == null) return '';
@@ -1536,11 +1566,11 @@ function setupLyrics(id, P, song) {
     bar.hidden = !syncing;
     if (!syncing) return;
     const l = L.lines[syncLine];
-    bar.innerHTML = `<div class="small dim">Press ▶ Sing, then tap <b>Now</b> the moment this line starts. Tap a different line below to sync on that one instead.</div>
+    bar.innerHTML = `<div class="small dim">Press Sing, then tap <b>Now</b> the moment this line starts. Tap a different line below to sync on that one instead.</div>
       <div class="row lyr-sync-row">
-        <button data-s="prev" aria-label="Earlier line">‹</button>
+        <button class="ico" data-s="prev" aria-label="Earlier line">${ico('left')}</button>
         <span class="grow lyr-sync-line">“${esc(l?.text || '')}”</span>
-        <button data-s="next" aria-label="Later line">›</button>
+        <button class="ico" data-s="next" aria-label="Later line">${ico('right')}</button>
       </div>
       <div class="row"><button class="primary" data-s="now">Now</button><span class="dim small grow" id="syncMsg"></span><button data-s="done">Done</button></div>`;
   }
@@ -1551,7 +1581,7 @@ function setupLyrics(id, P, song) {
     if (a === 'next') { syncLine = Math.min(L.lines.length - 1, syncLine + 1); drawSync(); }
     if (a === 'done') { syncing = false; drawSync(); }
     if (a === 'now') {
-      if (!P.playing) { $('#syncMsg').textContent = 'Press ▶ Sing first, then tap Now when the line starts.'; return; }
+      if (!P.playing) { $('#syncMsg').textContent = 'Press Sing first, then tap Now when the line starts.'; return; }
       // What you hear lags the playhead by the headphone delay; people tap ~0.2 s after they hear it.
       const heard = P.now() - ((P.latency || 0) + 0.2) * (P.rate || 1);
       L.offset = Math.round((heard - L.lines[syncLine].t0) * 10) / 10;
@@ -1605,7 +1635,7 @@ function setupLyrics(id, P, song) {
       try {
         const r = await api(`/api/songs/${id}/lyrics/search${q}`);
         msg.textContent = r.results.length
-          ? `Your video is ${mmss(r.video_duration)}. Pick the version whose words match; a different length is fine (sync it with ⏱ afterwards).`
+          ? `Your video is ${mmss(r.video_duration)}. Pick the version whose words match; a different length is fine (sync it with the timer button afterwards).`
           : 'Nothing on LRCLIB for that. Try fewer words, or check the spelling.';
         list.innerHTML = r.results.map(x => `<button class="lyr-result" data-id="${x.id}">
           <b>${esc(x.track || '')}</b> <span class="dim">· ${esc(x.artist || '')}</span>
@@ -1680,7 +1710,7 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
   let autoShift = 0;
   const trLabel = n => n === 0 ? 'Original key' : `${n > 0 ? '+' : '−'}${Math.abs(n)} semitone${Math.abs(n) > 1 ? 's' : ''}${key ? ` (${keyName({ ...key, tonic: key.tonic + n })})` : ''}`;
   view.innerHTML = `
-    <div class="row"><h1 class="grow"><span id="songTitle">${esc(song.title)}</span> <button id="rename" title="Rename" aria-label="Rename" style="font-size:14px;padding:4px 8px;vertical-align:middle">✎</button></h1><span class="dim small" id="loadmsg">Loading audio…</span></div>
+    <div class="row"><h1 class="grow"><span id="songTitle">${esc(song.title)}</span> <button class="ico" id="rename" title="Rename" aria-label="Rename" style="vertical-align:middle">${ico('edit')}</button></h1><span class="dim small" id="loadmsg">Loading audio…</span></div>
     <div class="stage" id="stage" style="height:min(46vh,420px)"></div>
     <div class="card lyrics" id="lyr" ${songPref('all', 'lyrics', '1') === '1' ? '' : 'hidden'}>
       <div class="row lyr-head">
@@ -1689,22 +1719,25 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
           <button id="lyrEarly" title="Show lyrics earlier" aria-label="Show lyrics earlier">−</button>
           <span class="dim small" id="lyrOff"></span>
           <button id="lyrLate" title="Show lyrics later" aria-label="Show lyrics later">+</button>
-          <button id="lyrSync" title="Sync: tap when a line starts" aria-label="Sync lyrics by tapping">⏱</button>
+          <button id="lyrSync" title="Sync: tap when a line starts" aria-label="Sync lyrics by tapping">${ico('timer')}</button>
         </span>
-        <button id="lyrEdit" title="Edit lyrics" aria-label="Edit lyrics">✎</button>
-        <button id="lyrFind" title="Find lyrics again" aria-label="Find lyrics again">↻</button>
+        <button id="lyrEdit" title="Edit lyrics" aria-label="Edit lyrics">${ico('edit')}</button>
+        <button id="lyrFind" title="Find lyrics again" aria-label="Find lyrics again">${ico('redo')}</button>
       </div>
       <div class="lyr-sync" id="lyrSyncBar" hidden></div>
       <div class="lyr-body" id="lyrBody"></div>
     </div>
     <div class="controls">
-      <button class="primary" id="play" disabled>▶ Sing</button>
-      <button id="restart" title="Back to section start">⏮</button>
+      <button class="primary" id="play" disabled>${ico('play')}Sing</button>
+      <button class="ico" id="restart" title="Back to section start" aria-label="Back to section start">${ico('back')}</button>
       <label><input type="checkbox" id="loop"> Loop</label>
-      <label>From <input type="text" id="from" size="4" value="${fmtTime(firstIn)}"></label>
-      <label>To <input type="text" id="to" size="4" value="${fmtTime(an.duration)}"></label>
-      <button id="setA" title="Set section start to the playhead">[ here</button>
-      <button id="setB" title="Set section end to the playhead">here ]</button>
+      <button class="ghost" id="secToggle" type="button">Section</button>
+      <span class="row" id="secBox" hidden>
+        <label>From <input type="text" id="from" size="4" value="${fmtTime(firstIn)}"></label>
+        <label>To <input type="text" id="to" size="4" value="${fmtTime(an.duration)}"></label>
+        <button id="setA" title="Set section start to the playhead">Start here</button>
+        <button id="setB" title="Set section end to the playhead">End here</button>
+      </span>
     </div>
     <div class="card opts">
       <label>Part <select id="part">${Object.entries(PARTS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></label>
@@ -1845,6 +1878,7 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
   $('#vBack') && ($('#vBack').oninput = e => { vols.backing = +e.target.value; P.setVolume('backing', vols.backing); setSongPref('all', 'vBack', e.target.value); });
   $('#vVoc').oninput = e => { vols.vocals = +e.target.value; P.setVolume('vocals', vols.vocals); };
   $('#octFree').onchange = e => { s.octaveFree = e.target.checked; saveSettings({ octaveFree: s.octaveFree }); };
+  $('#secToggle').onclick = () => { $('#secBox').hidden = !$('#secBox').hidden; };
   $('#setA').onclick = () => { $('#from').value = fmtTime(P.now()); };
   $('#setB').onclick = () => { $('#to').value = fmtTime(P.now()); };
   $('#restart').onclick = () => { if (!P.playing) P.pos = sec().from; };
@@ -1855,14 +1889,14 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
     if (needsTimingCheck() && !(await timingCheck())) return;
     stopOverlay();
     const start = P.pos >= from && P.pos < to - 1 ? P.pos : from;
-    playBtn.textContent = '■ Stop'; $('#res').innerHTML = '';
-    try { await P.play({ from: start, to }); } catch (e) { playBtn.textContent = '▶ Sing'; return toast(e.message, 6000); }
+    playBtn.textContent = 'Stop'; $('#res').innerHTML = '';
+    try { await P.play({ from: start, to }); } catch (e) { playBtn.innerHTML = ico('play') + 'Sing'; return toast(e.message, 6000); }
   }
   const origStop = P.stop.bind(P);
   P.stop = async (finished) => {
     const res = await origStop(finished);
     if (!res || !document.body.contains(stage)) return res;   // left the page mid-song
-    playBtn.textContent = '▶ Sing';
+    playBtn.innerHTML = ico('play') + 'Sing';
     $('#res').innerHTML = resultsHTML(res, s); bindLatencyButton($('#res'));
     let runP = Promise.resolve(null);
     if (res.score !== null && res.notes.length >= 4) {
@@ -1878,7 +1912,7 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
     if (res.take) runP.then(r => {
       if (!r?.id || !document.body.contains(stage)) return;
       const p = $('#res audio')?.parentElement;
-      if (p) p.insertAdjacentHTML('beforeend', ` <button data-overlay="${r.id}">🎧 Hear it over the song</button>`);
+      if (p) p.insertAdjacentHTML('beforeend', ` <button data-overlay="${r.id}">Hear it over the song</button>`);
       songTakes($('#takes'), id);
     });
     // Coach: only for a real attempt (graded notes and at least ~5 s of singing).
@@ -1982,7 +2016,7 @@ route(/^\/drills$/, async () => {
     <p class="dim">Each drill climbs semitone by semitone through your range (${noteName(s.rangeLow)}–${noteName(s.rangeHigh)}) and back down. Set your range on the <a href="#/range">Range</a> page.</p>
     <h2>Series</h2><div class="grid2">${Object.entries(SERIES).map(([k, v]) => `<a class="card" href="#/drill/${k}"><b>${v.name}</b><div class="dim small">${v.drills.map(d => DRILLS[d].name).join(' → ')}</div></a>`).join('')}</div>
     <h2>Single drills</h2><div class="grid2">${Object.entries(DRILLS).map(([k, v]) => `<a class="card" href="#/drill/${k}"><b>${v.name}</b><div class="dim small">${v.desc ? esc(v.desc) : v.pattern.map(i => '+' + i).join(' ')}</div></a>`).join('')}</div>`;
-}, 'drills');
+}, 'practice');
 
 route(/^\/drill\/(\w+)$/, async key => {
   const s = await settings();
@@ -1994,7 +2028,7 @@ route(/^\/drill\/(\w+)$/, async key => {
     ${sung.length ? `<p class="small dim">Sing the words: ${sung.map(k => `${keys.length > 1 ? `<b>${esc(DRILLS[k].name)}:</b> ` : ''}${esc(DRILLS[k].desc)}`).join('<br>')}</p>` : ''}
     <div class="stage" id="stage" style="height:min(52vh,440px)"></div>
     <div class="controls">
-      <button class="primary" id="play">▶ Start</button>
+      <button class="primary" id="play">Start</button>
       <label>Tempo <select id="tempo"><option value="0.6">Very slow</option><option value="0.8">Slow</option><option value="1" selected>Normal</option><option value="1.25">Fast</option></select></label>
       <label><input type="checkbox" id="down" checked> Come back down</label>
       <label>Guide <input type="range" id="vG" min="0" max="1.2" step="0.05" value="0.6"></label>
@@ -2011,7 +2045,7 @@ route(/^\/drill\/(\w+)$/, async key => {
     P.stop = async fin => {
       const res = await orig(fin);
       if (!res || !$('#play')) return res;   // left the page mid-drill
-      $('#play').textContent = '▶ Start';
+      $('#play').textContent = 'Start';
       $('#res').innerHTML = resultsHTML(res, s); bindLatencyButton($('#res'));
       if (res.score !== null && res.notes.length >= 4) saveRun('drill', key, title, res).catch(e => toast(e.message));
       P.pos = 0;
@@ -2024,11 +2058,11 @@ route(/^\/drill\/(\w+)$/, async key => {
   $('#play').onclick = async () => {
     if (P.playing) return P.stop(false);
     if (needsTimingCheck() && !(await timingCheck())) return;
-    $('#res').innerHTML = ''; $('#play').textContent = '■ Stop';
-    try { await P.play({ from: 0, to: P.target.duration }); } catch (e) { $('#play').textContent = '▶ Start'; toast(e.message, 6000); }
+    $('#res').innerHTML = ''; $('#play').textContent = 'Stop';
+    try { await P.play({ from: 0, to: P.target.duration }); } catch (e) { $('#play').textContent = 'Start'; toast(e.message, 6000); }
   };
   cleanup = () => { P?.destroy(); stopMic(); };
-}, 'drills');
+}, 'practice');
 
 // ---- range test + tuner
 route(/^\/range$/, async () => {
@@ -2103,7 +2137,7 @@ route(/^\/range$/, async () => {
   $('#low').onclick = cap('lowest'); $('#high').onclick = cap('highest');
   off.push(await voiceRangeProfile(s));
   cleanup = () => { off.forEach(f => f()); stopMic(); };
-}, 'range');
+}, 'practice');
 
 // ---- voice range profile
 /* For every semitone you sing: the softest and loudest level you held it at, in dB of the mic's full
@@ -2176,7 +2210,7 @@ async function voiceRangeProfile(s) {
   function list() {
     $('#vrpList').innerHTML = saved.length ? `<p class="dim small" style="margin-bottom:4px">Saved profiles</p>` + saved.map((p, i) => `
       <div class="row small" style="margin:4px 0"><span class="grow">${new Date(p.at).toLocaleDateString()} · ${esc(short(p.bins))}${p.mic ? ` · <span class="dim">${esc(p.mic)}</span>` : ''}</span>
-        <button data-cmp="${i}" ${i === compare ? 'class="on"' : ''}>${i === compare ? 'Comparing' : 'Compare'}</button><button data-del="${i}" aria-label="Delete">✕</button></div>`).reverse().join('') : '';
+        <button data-cmp="${i}" ${i === compare ? 'class="on"' : ''}>${i === compare ? 'Comparing' : 'Compare'}</button><button class="ico" data-del="${i}" aria-label="Delete">${ico('x')}</button></div>`).reverse().join('') : '';
     $('#vrpList').querySelectorAll('[data-cmp]').forEach(b => b.onclick = () => { compare = +b.dataset.cmp === compare ? -1 : +b.dataset.cmp; list(); info(); draw(); });
     $('#vrpList').querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
       if (!confirm('Delete this saved profile?')) return;
@@ -2258,7 +2292,7 @@ async function runEarQuiz(box, mode, levelName, s, { save = true } = {}) {
   function ask(text, options, replay) {
     return new Promise(res => {
       box.innerHTML = `<div class="card"><p class="dim">${esc(text)}</p><div class="choices">${options.map(o => `<button data-o="${esc(o)}">${esc(o)}</button>`).join('')}</div>
-        <p><button data-replay>↻ Play again</button></p></div>`;
+        <p><button data-replay>Play again</button></p></div>`;
       q('[data-replay]').onclick = replay;
       box.querySelectorAll('[data-o]').forEach(b => b.onclick = () => res(b.dataset.o));
     });
@@ -2304,7 +2338,7 @@ async function runEarQuiz(box, mode, levelName, s, { save = true } = {}) {
       const sung = got.length > 30 ? got.slice(Math.floor(got.length / 4)).sort((a, b) => a - b)[Math.floor(got.length * 3 / 8)] : null;
       const c = sung === null ? null : centsOff(sung, target, true);
       correct = c !== null && Math.abs(c) <= s.amberCents; item = noteName(target);
-      box.innerHTML = `<div class="card"><p>Target ${noteName(target)}. ${c === null ? 'Didn’t hear enough singing.' : `You were ${Math.abs(Math.round(c))}¢ ${c > 0 ? 'sharp' : 'flat'}.`} ${correct ? '✅' : '❌'}</p></div>`;
+      box.innerHTML = `<div class="card"><p>Target ${noteName(target)}. ${c === null ? 'Didn’t hear enough singing.' : `You were ${Math.abs(Math.round(c))}¢ ${c > 0 ? 'sharp' : 'flat'}.`} ${correct ? '<b style="color:var(--green)">Right</b>' : '<b style="color:var(--red)">Wrong</b>'}</p></div>`;
       await new Promise(r => setTimeout(r, 1600));
     }
     answers.push({ item, correct });
@@ -2335,7 +2369,19 @@ route(/^\/ear$/, async () => {
     try { await runEarQuiz($('#q'), $('#mode').value, $('#lvl').value, s); } catch (e) { toast(e.message, 6000); }
   };
   cleanup = () => { stopMic(); };
-}, 'ear');
+}, 'practice');
+
+// ---- practice: everything that isn't a song or a lesson
+route(/^\/practice$/, async () => {
+  const item = (href, title, sub) => `<a class="item" href="${href}"><span class="grow"><b>${title}</b><span>${sub}</span></span>${ico('right')}</a>`;
+  view.innerHTML = `<h1>Practice</h1>
+    <div class="list">
+      ${item('#/drills', 'Warm-ups', 'Scales and sirens through your range')}
+      ${item('#/ear', 'Ear training', 'Higher or lower, intervals, sing it back')}
+      ${item('#/range', 'Range and tuner', 'Find your range, check a note')}
+      ${item('/coach', 'AI coach (beta)', 'Short sessions with written feedback')}
+    </div>`;
+}, 'practice');
 
 // ---- progress
 route(/^\/history$/, async () => {
@@ -2349,7 +2395,7 @@ route(/^\/history$/, async () => {
     <h2>Recent runs</h2>
     <div class="card table-wrap"><table id="runs"><tr><th>When</th><th>What</th><th>Score</th><th></th></tr>
     ${runs.map(r => `<tr data-id="${r.id}"><td class="small">${fmtDate(r.created)}</td><td>${esc(r.title || r.ref)} <span class="dim small">${r.kind}</span></td><td>${r.score == null ? '–' : Math.round(r.score) + '%'}</td>
-      <td class="row" style="justify-content:flex-end">${r.take ? `<button data-play="${esc(r.take)}">▶ Take</button>` : ''}${r.take && r.kind === 'song' ? `<button data-overlay="${r.id}" title="Play this take over the original song">🎧 With song</button>` : ''}<button data-del class="danger">✕</button></td></tr>`).join('')}
+      <td class="row" style="justify-content:flex-end">${r.take ? `<button data-play="${esc(r.take)}">Play take</button>` : ''}${r.take && r.kind === 'song' ? `<button data-overlay="${r.id}" title="Play this take over the original song">With song</button>` : ''}<button class="ico danger" data-del aria-label="Delete">${ico('x')}</button></td></tr>`).join('')}
     </table>${runs.length ? '' : '<p class="dim">Nothing yet. Sing something.</p>'}</div>
     <h2>Start fresh</h2>
     <div class="card">
@@ -2432,7 +2478,7 @@ route(/^\/settings$/, async () => {
       <label>Reference notes <select name="refSound"><option value="voice"${s.refSound !== 'tone' ? ' selected' : ''}>Real singer</option><option value="tone"${s.refSound === 'tone' ? ' selected' : ''}>Plain tone</option></select></label>
       <label>Voice <select name="voiceType">${[['auto', 'Match my range'], ['low', 'Low (male singer)'], ['high', 'High (female singer)']].map(([v, l]) => `<option value="${v}"${(s.voiceType || 'auto') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <p class="small dim" style="grid-column:1/-1;margin:0">Singers: <a href="https://doi.org/10.5281/zenodo.1442513" target="_blank" rel="noopener">VocalSet</a> (Wilkins, Seetharaman, Wahl &amp; Pardo, 2018), CC BY 4.0, tuned to exact notes.</p>
-      <div class="row" style="grid-column:1/-1"><button id="hearVoice">▶ Hear it</button><span class="small dim">Plays a short scale on “ah”, then a long “oo”, with the choices above.</span></div>
+      <div class="row" style="grid-column:1/-1"><button id="hearVoice">Hear it</button><span class="small dim">Plays a short scale on “ah”, then a long “oo”, with the choices above.</span></div>
     </div>
     <div class="row"><button class="primary" id="save">Save</button>
       <button id="preset-b">Beginner tolerances</button><button id="preset-a">Advanced tolerances</button></div>
@@ -2459,7 +2505,8 @@ route(/^\/settings$/, async () => {
       <p class="small dim">Each phone or computer keeps its own value. The check runs once per session before your first song or warm-up; run it again whenever you switch headphones (for example, AirPods to wired).</p>
     </div>
     <h2>Storage</h2>
-    <div class="card row"><span class="grow small" id="stSum">Songs and recordings on the server’s disk.</span><a class="btn" href="#/storage">Manage storage →</a></div>
+    <div class="card row"><span class="grow small" id="stSum">Songs and recordings on the server’s disk.</span><a class="btn" href="#/storage">Manage</a></div>
+    <div class="card row" id="signout" hidden><span class="grow small dim">Signed in on this device</span><a class="btn danger" id="logout" href="/logout" style="color:var(--red)">Sign out</a></div>
     <div class="card small dim">App version ${esc(health.version || '?')}${health.built ? ` (built ${esc(new Date(health.built).toLocaleString())})` : ''} · page loaded as ${esc(window.VL_VERSION || '?')}${health.version && window.VL_VERSION && health.version !== window.VL_VERSION ? ' · <b>out of date: reload the page</b>' : ''}<br>Server: yt-dlp ${esc(health.yt_dlp || '?')} · separation ${esc(health.demucs_model || '?')} · pitch ${esc(health.crepe_model || '?')} · ${health.queue ?? '?'} queued</div>`;
   const form = $('#form');
   const mfHelp = [
@@ -2495,6 +2542,7 @@ route(/^\/settings$/, async () => {
   }
   $('#splitBacking').onchange = async e => { await saveSettings({ splitBacking: e.target.checked }); toast(e.target.checked ? 'New songs will have the backing vocals split out' : 'New songs: just vocals and music'); splitInfo(); };
   splitInfo();
+  api('/api/me').then(m => { if (m.login && $('#signout')) $('#signout').hidden = false; }).catch(() => {});
   api('/api/storage').then(st => { const el = $('#stSum'); if (el) el.textContent = `Vocal Lab is using ${fmtBytes(st.app.total)} (${st.songs.length} songs, ${st.takes.length} recordings). ${fmtBytes(st.disk.free)} free on the disk.`; }).catch(() => {});
   // ---- mic picker and check
   const pick = $('#micPick');
@@ -2538,13 +2586,14 @@ route(/^\/settings$/, async () => {
       const set = A.stream?.getAudioTracks()[0]?.getSettings?.() || {};
       $('#mcInfo').textContent = `${currentMicLabel() || 'mic'}${set.channelCount > 1 ? ` · input ${mc.ch + 1} of ${set.channelCount}` : ''}${set.sampleRate ? ` · ${Math.round(set.sampleRate / 1000)} kHz` : ''} · room ${Math.round(floorDb)} dB · you ${Math.round(mc.peakDb)} dB${singing ? ` · ${noteName(mc.note)}` : ''}`;
       const gap = mc.peakDb - floorDb;
-      $('#mcTip').textContent = mc.frames < 50 ? 'Listening…'
-        : now - mc.clip < 2000 ? '🔴 Clipping. Turn the gain down on the mic or interface until loud notes stop doing this.'
-        : floorDb > -45 ? '🟠 The room is noisy for this mic (fan, computer, hum). Move away from it, or bring the mic closer and turn the gain down.'
-        : mc.peakDb < -40 ? 'Sing a comfortable note. If the bar barely moves, turn the gain up or get closer to the mic.'
-        : gap < 20 ? '🟠 Your voice is only a little louder than the room. Get closer to the mic or turn the gain up.'
-        : mc.peakDb > -6 ? '🟠 Close to clipping on loud notes. A bit less gain gives you headroom.'
-        : singing ? '🟢 Good level. The note shown should match what you sing.' : '🟢 Good level.';
+      const [tone, tip] = mc.frames < 50 ? ['', 'Listening…']
+        : now - mc.clip < 2000 ? ['red', 'Clipping. Turn the gain down on the mic or interface until loud notes stop doing this.']
+        : floorDb > -45 ? ['amber', 'The room is noisy for this mic (fan, computer, hum). Move away from it, or bring the mic closer and turn the gain down.']
+        : mc.peakDb < -40 ? ['', 'Sing a comfortable note. If the bar barely moves, turn the gain up or get closer to the mic.']
+        : gap < 20 ? ['amber', 'Your voice is only a little louder than the room. Get closer to the mic or turn the gain up.']
+        : mc.peakDb > -6 ? ['amber', 'Close to clipping on loud notes. A bit less gain gives you headroom.']
+        : ['green', singing ? 'Good level. The note shown should match what you sing.' : 'Good level.'];
+      $('#mcTip').textContent = tip; $('#mcTip').style.color = tone ? `var(--${tone})` : '';
       mcRaf = requestAnimationFrame(draw);
     })();
   };
@@ -2592,7 +2641,7 @@ route(/^\/storage$/, async () => {
     ${st.songs.map(x => `<tr data-id="${x.id}">
       <td><div>${esc(x.title)}</div><div class="small dim">${GROUPS_ORDER.filter(k => x.parts[k]).map(k => `${PART_LABELS[k]} ${fmtBytes(x.parts[k])}`).join(' · ') || 'empty'}${x.status !== 'ready' ? ` · <span class="pill ${x.status}">${x.status}</span>` : ''}</div></td>
       <td style="text-align:right;white-space:nowrap"><b>${fmtBytes(x.total)}</b></td>
-      <td class="row" style="justify-content:flex-end;flex-wrap:nowrap">${x.parts.copies ? `<button data-copies title="Clear key/speed copies">Clear copies</button>` : ''}<button data-del class="danger" title="Delete song">✕</button></td></tr>`).join('')}
+      <td class="row" style="justify-content:flex-end;flex-wrap:nowrap">${x.parts.copies ? `<button data-copies title="Clear key/speed copies">Clear copies</button>` : ''}<button class="ico danger" data-del title="Delete song" aria-label="Delete song">${ico('x')}</button></td></tr>`).join('')}
     </table>${st.songs.length ? '' : '<p class="dim">No songs.</p>'}</div>
     <h2>Recordings <span class="small dim">${st.takes.length} · ${fmtBytes(takeTotal)}</span></h2>
     <div class="card">
@@ -2608,7 +2657,7 @@ route(/^\/storage$/, async () => {
         <td style="width:1%"><input type="checkbox" data-pick></td>
         <td><div>${esc(t.title || t.ref)} <span class="dim small">${t.kind}</span></div><div class="small dim">${fmtDate(t.created)}${t.score == null ? '' : ` · ${Math.round(t.score)}%`}${t.missing ? ' · file missing' : ''}</div></td>
         <td style="text-align:right;white-space:nowrap">${fmtBytes(t.size)}</td>
-        <td class="row" style="justify-content:flex-end;flex-wrap:nowrap">${t.missing ? '' : `<button data-play="${esc(t.take)}">▶</button>`}<button data-del class="danger" title="Delete recording">✕</button></td></tr>`).join('')}
+        <td class="row" style="justify-content:flex-end;flex-wrap:nowrap">${t.missing ? '' : `<button class="ico" data-play="${esc(t.take)}" aria-label="Play">${ico('play')}</button>`}<button class="ico danger" data-del title="Delete recording" aria-label="Delete recording">${ico('x')}</button></td></tr>`).join('')}
       </table></div>
       ${st.takes.length ? '' : '<p class="dim">No recordings. Turn on “Record my takes” in Settings to keep them.</p>'}
     </div>
@@ -2665,6 +2714,7 @@ route(/^\/storage$/, async () => {
 }, 'settings');
 const GROUPS_ORDER = ['audio', 'source', 'copies', 'data'];
 
-api('/api/me').then(m => { if (m.login) $('#logout').hidden = false; }).catch(() => {});
-$('#logout').onclick = e => { if (!confirm('Sign out of Vocal Lab on this device?')) e.preventDefault(); };
+document.addEventListener('click', e => {
+  if (e.target.closest?.('#logout') && !confirm('Sign out of Vocal Lab on this device?')) e.preventDefault();
+});
 window.addEventListener('DOMContentLoaded', render);

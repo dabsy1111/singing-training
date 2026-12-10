@@ -87,7 +87,7 @@ function drawTrace() {
     g.fillStyle = 'rgba(62,207,142,.18)';
     g.fillRect(0, y(target + 0.5), w, y(target - 0.5) - y(target + 0.5));
   }
-  g.strokeStyle = '#7aa2ff'; g.lineWidth = 2.5; g.beginPath();
+  g.strokeStyle = '#0a84ff'; g.lineWidth = 2.5; g.beginPath();
   let prev = null;
   for (const p of voiced) {
     if (prev && p.t - prev.t < 0.08 && Math.abs(p.m - prev.m) < 1.5) g.lineTo(x(p.t), y(p.m)); else g.moveTo(x(p.t), y(p.m));
@@ -100,15 +100,15 @@ requestAnimationFrame(drawTrace);
 
 $('mic').onclick = async () => {
   if (src.running) {
-    src.stop(); $('mic').textContent = '🎤 Start mic'; $('go').disabled = true; return;
+    src.stop(); $('mic').textContent = 'Start mic'; $('go').disabled = true; return;
   }
   try {
     const g = await src.start();
-    $('mic').textContent = '⏹ Stop mic';
+    $('mic').textContent = 'Stop mic';
     $('go').disabled = false;
     const on = ['echoCancellation', 'noiseSuppression', 'autoGainControl'].filter(k => g[k] === true);
     $('micInfo').textContent = `${g.label} · ${g.sampleRate} Hz` +
-      (on.length ? ` · ⚠ the browser kept ${on.join(', ')} on; pitch may suffer` : ' · processing off ✓');
+      (on.length ? ` · the browser kept ${on.join(', ')} on; pitch may suffer` : ' · processing off');
   } catch (e) {
     toast(e.name === 'NotAllowedError' ? 'Microphone permission was refused.' : 'Mic error: ' + e.message);
   }
@@ -202,7 +202,7 @@ async function runSession() {
     $('sentText').textContent = r.sent || text;
     showReply(wait, r);
     loadMemory();
-  } catch (e) { wait.className = 'msg note'; wait.textContent = '⚠ ' + e.message; }
+  } catch (e) { wait.className = 'msg note'; wait.textContent = e.message; }
 }
 
 $('go').onclick = () => { if (!session) runSession().finally(() => (session = null)); };
@@ -226,10 +226,10 @@ function showReply(el, r) {
   if (r.suggestion?.lessonId) {
     const a = document.createElement('a');
     a.className = 'btn msg-link'; a.href = `/#/lesson/${encodeURIComponent(r.suggestion.lessonId)}`;
-    a.textContent = `Open lesson ${r.suggestion.lessonId} ${r.suggestion.title} ▸`;
+    a.textContent = `Open lesson ${r.suggestion.lessonId} ${r.suggestion.title}`;
     el.after(a);
   }
-  for (const n of r.notesAdded || []) addMsg('note', `📝 Coach remembered: ${n.note}`);
+  for (const n of r.notesAdded || []) addMsg('note', `Coach remembered: ${n.note}`);
 }
 
 async function askCoach(message) {
@@ -239,7 +239,7 @@ async function askCoach(message) {
     const r = await api('/api/coach/chat', { method: 'POST', body: { message } });
     showReply(wait, r);
     if (r.notesAdded?.length) loadMemory();
-  } catch (e) { wait.className = 'msg note'; wait.textContent = '⚠ ' + e.message; }
+  } catch (e) { wait.className = 'msg note'; wait.textContent = e.message; }
 }
 
 $('ask').onsubmit = e => {
@@ -258,10 +258,10 @@ async function loadMemory() {
   const [notes, sessions, pv] = await Promise.all([api('/api/memory'), api('/api/coach/sessions?limit=3'), api('/api/coach/preview')]);
   $('memCount').textContent = `(${notes.length} note${notes.length === 1 ? '' : 's'})`;
   $('notes').innerHTML = notes.length
-    ? notes.map(n => `<li><span>${esc(n.note)} <span class="dim small">${esc(n.created_at.slice(0, 10))}</span></span><button data-note="${n.id}" aria-label="Delete">✕</button></li>`).join('')
+    ? notes.map(n => `<li><span>${esc(n.note)} <span class="dim small">${esc(n.created_at.slice(0, 10))}</span></span><button data-note="${n.id}" aria-label="Delete" class="ico"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></li>`).join('')
     : '<li><span class="dim">Nothing yet. The coach saves notes as it learns about you.</span></li>';
   $('sessions').innerHTML = sessions.length
-    ? sessions.map(s => `<li><span><span class="dim">${new Date(s.created * 1000).toLocaleString()}</span><br>${esc(s.text)}</span><button data-session="${s.id}" aria-label="Delete">✕</button></li>`).join('')
+    ? sessions.map(s => `<li><span><span class="dim">${new Date(s.created * 1000).toLocaleString()}</span><br>${esc(s.text)}</span><button data-session="${s.id}" aria-label="Delete" class="ico"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></li>`).join('')
     : '<li><span class="dim">No sessions yet.</span></li>';
   $('preview').textContent = pv.system;
 }

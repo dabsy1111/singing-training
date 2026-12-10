@@ -363,16 +363,16 @@ route(/^\/lessons$/, async () => {
       <p class="dim small" style="margin:6px 0 0">${esc(ease().blurb)} Lessons already passed stay passed. Stuck on one? Open it and choose “Skip this lesson for now”; skipped lessons stay open to come back to.</p>
     </div>
     ${warmupReady ? `<div class="card row"><div class="grow"><b>Today’s warm-up</b> <span class="dim small">about 3 minutes</span></div>
-      ${warmedUp ? '<span class="pill ready">done today ✓</span> ' : ''}<a class="btn ${warmedUp ? '' : 'primary'}" href="#/lesson/1.5?daily">Warm up</a>
+      ${warmedUp ? '<span class="pill ready">Done today</span> ' : ''}<a class="btn ${warmedUp ? '' : 'primary'}" href="#/lesson/1.5?daily">Warm up</a>
       ${C.passed['6.6'] ? '<a class="btn" href="#/lesson/6.6?daily">Warm down</a>' : ''}</div>` : ''}
     ${C.passed['1.1'] && !C.placedUnit && !C.passed['2.1'] ? `<div class="card row"><div class="grow"><b>Sung before?</b> <span class="dim small">A 3-minute placement check can start you at Unit 4 or 7.</span></div><a class="btn" href="#/placement">Placement check</a></div>` : ''}
     ${COURSE.map(u => `
-      <h2>Unit ${u.id} · ${esc(u.title)}${u.id < C.placedUnit ? ' <span class="pill">placed past</span>' : ''}</h2>
+      <h2>Unit ${u.id} · ${esc(u.title)}${u.id < C.placedUnit ? ' <span class="dim small" style="font-weight:400">· placed past</span>' : ''}</h2>
       <p class="dim small" style="margin-top:-4px">${esc(u.intro)}</p>
       ${learnHTML(u.id, false)}
       <div class="card lessons">${u.lessons.map(l => {
         const lu = { ...l, unit: u.id }, open = isUnlocked(lu), p = C.passed[l.id];
-        const icon = p?.skipped ? '↷' : p ? '✓' : open ? '▶' : '🔒';
+        const icon = ico(p?.skipped ? 'skip' : p ? 'check' : open ? 'dot' : 'lock');
         return `<${open ? `a href="#/lesson/${l.id}"` : 'div'} class="lesson-row ${p ? 'passed' : open ? 'open' : 'locked'}">
           <span class="lesson-icon">${icon}</span><span class="grow"><b>${l.id}</b> ${esc(l.title)}</span>
           <span class="dim small">${p?.skipped ? 'skipped' : p ? (C.best[l.id] != null ? C.best[l.id] + '%' : 'done') + (p.ease ? ` · ${EASE[p.ease].name.toLowerCase()}` : '') : C.best[l.id] != null ? 'best ' + C.best[l.id] + '%' : ''}</span></${open ? 'a' : 'div'}>`;
@@ -396,9 +396,9 @@ async function coachNextCard(box) {
     || !lessonById(sug.lessonId) || !isUnlocked(lessonById(sug.lessonId));
   const draw = (s, text) => {
     box.innerHTML = `<div class="card coach-card">
-      <div class="row"><span class="coach-who grow">Coach suggests</span>${s ? '<button class="small" id="coachDismiss" aria-label="Dismiss">✕</button>' : ''}</div>
+      <div class="row"><span class="coach-who grow">Coach suggests</span>${s ? `<button class="ico" id="coachDismiss" aria-label="Dismiss">${ico('x')}</button>` : ''}</div>
       ${text ? `<p class="coach-reply">${esc(text)}</p>` : ''}
-      ${s ? `<div class="row"><a class="btn primary" href="#/lesson/${esc(s.lessonId)}">${esc(s.lessonId)} ${esc(s.title)} ▸</a>
+      ${s ? `<div class="row"><a class="btn primary" href="#/lesson/${esc(s.lessonId)}">${esc(s.lessonId)} ${esc(s.title)}</a>
         ${s.reason && s.reason !== text ? `<span class="dim small grow">${esc(s.reason)}</span>` : ''}</div>`
         : '<button id="coachAsk">Ask the coach what to work on</button>'}</div>`;
     const x = $('#coachDismiss');
@@ -446,7 +446,7 @@ route(/^\/lesson\/(\d\.\d)(?:\?(\w+))?$/, async (id, flag) => {
   if (!lesson) throw new Error('No such lesson');
   if (!isUnlocked(lesson) && !flag) {
     const nx = nextLesson();
-    view.innerHTML = `<div class="card"><p>🔒 <b>${lesson.id} ${esc(lesson.title)}</b> unlocks when you pass the lessons before it.</p>
+    view.innerHTML = `<div class="card"><p><b>${lesson.id} ${esc(lesson.title)}</b> unlocks when you pass the lessons before it.</p>
       ${nx ? `<a class="btn primary" href="#/lesson/${nx.id}">Go to ${nx.id} ${esc(nx.title)}</a>` : ''} <a class="btn" href="#/lessons">All lessons</a></div>`;
     return;
   }
@@ -462,7 +462,7 @@ route(/^\/lesson\/(\d\.\d)(?:\?(\w+))?$/, async (id, flag) => {
     <div class="cues">${lesson.cues.map(c => `<span class="cue">${esc(c)}</span>`).join('')}</div>
     ${!daily ? `<p class="dim small">To pass: ${esc(lesson.passText || '70%')}${C.ease ? ` <span class="pill">${ease().name}: ${esc(passSummary(judged))}</span>` : ''}</p>` : ''}
     ${howHTML(lesson.id, daily || (passRec && !passRec.skipped))}
-    ${lesson.mirror ? '<p><button id="mirror">🪞 Mirror: watch your jaw, chin and shoulders</button></p>' : ''}
+    ${lesson.mirror ? '<p><button id="mirror">Mirror: watch your jaw, chin and shoulders</button></p>' : ''}
     ${!daily ? videosHTML(lesson.id) : ''}
     ${!daily ? learnHTML(lesson.unit, true) : ''}
     <div id="ex"></div>
@@ -487,13 +487,13 @@ route(/^\/lesson\/(\d\.\d)(?:\?(\w+))?$/, async (id, flag) => {
     const take = res?.take || extra.take;
     const nextOpen = next && isUnlocked(next);
     out.innerHTML = `<div class="card ${ev.passed ? 'pass' : ''}">
-      <div class="row"><b class="grow" style="font-size:20px">${ev.passed ? (daily ? 'Done ✓' : 'Passed ✓') : 'Not yet'}</b>
+      <div class="row"><b class="grow" style="font-size:20px">${ev.passed ? (daily ? 'Done' : 'Passed') : 'Not yet'}</b>
         ${score != null ? `<span style="font-size:20px"><b>${Math.round(score)}%</b></span>` : ''}</div>
       ${ev.detail ? `<p class="dim small">${esc(ev.detail)}</p>` : ''}
-      ${ev.tip ? `<p>💡 ${esc(ev.tip)}</p>` : ''}
+      ${ev.tip ? `<p><b>Tip:</b> ${esc(ev.tip)}</p>` : ''}
       <div data-coach></div>
       ${res?.timingOffset && Math.abs(res.timingOffset) >= 0.06 ? `<p class="small dim">Your timing looked ${Math.round(Math.abs(res.timingOffset) * 1000)} ms ${res.timingOffset > 0 ? 'late' : 'early'}. <button data-latency="${Math.round(res.timingOffset * 1000)}">Adjust for this device</button></p>` : ''}
-      ${take && take.size > 2000 ? `<div class="listenback"><b class="small">🎧 Hear yourself back</b> <span class="dim small">${s.recordTakes ? 'saved to Progress' : 'not saved; turn on “Record my takes” in Settings to keep takes'}</span><audio controls playsinline src="${URL.createObjectURL(take)}"></audio></div>` : ''}
+      ${take && take.size > 2000 ? `<div class="listenback"><b class="small">Hear yourself back</b> <span class="dim small">${s.recordTakes ? 'saved to Progress' : 'not saved; turn on “Record my takes” in Settings to keep takes'}</span><audio controls playsinline src="${URL.createObjectURL(take)}"></audio></div>` : ''}
       <div class="row"><button id="again">Try again</button>
         ${daily ? '<a class="btn primary" href="#/lessons">Back to lessons</a>' : ev.passed && nextOpen ? `<a class="btn primary" href="#/lesson/${next.id}">Next: ${next.id} ${esc(next.title)}</a>` : ''}
         ${!ev.passed && !daily ? '<a class="btn" href="#/lessons">Back to lessons</a>' : ''}</div>
@@ -557,7 +557,7 @@ async function toggleMirror(offs) {
     mirrorStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 480 } }, audio: false });
   } catch (e) { return toast('Couldn’t open the camera: ' + e.message, 5000); }
   const box = document.createElement('div'); box.id = 'mirrorbox';
-  box.innerHTML = '<video autoplay muted playsinline></video><button aria-label="Close mirror">✕</button>';
+  box.innerHTML = `<video autoplay muted playsinline></video><button aria-label="Close mirror">${ico('x')}</button>`;
   box.querySelector('video').srcObject = mirrorStream;
   box.querySelector('button').onclick = stopMirror;
   document.body.appendChild(box);
@@ -572,7 +572,7 @@ function videosHTML(id) {
   if (!vids.length) return '';
   return `<details class="card videos"${C.passed[id] && !C.passed[id].skipped ? '' : ' open'}><summary><b>Watch how it’s done</b> <span class="dim small">${vids.length} video${vids.length > 1 ? 's' : ''} from vocal coaches</span></summary>
     ${vids.map(v => `<div class="video" data-vid="${esc(v.id)}">
-      <button class="vthumb" aria-label="Play ${esc(v.title)}"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${esc(v.id)}/mqdefault.jpg"><span class="vplay">▶</span><span class="vlen">${esc(v.len || '')}</span></button>
+      <button class="vthumb" aria-label="Play ${esc(v.title)}"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${esc(v.id)}/mqdefault.jpg"><span class="vplay">${ico('play')}</span><span class="vlen">${esc(v.len || '')}</span></button>
       <div class="vtext"><b>${esc(v.title)}</b><div class="small dim">${esc(v.by)}</div><div class="small">${esc(v.note || '')}</div>
         <a class="small" href="https://www.youtube.com/watch?v=${esc(v.id)}${v.start ? `&t=${v.start}s` : ''}" target="_blank" rel="noopener">Open in YouTube</a></div>
     </div>`).join('')}
@@ -638,7 +638,7 @@ async function runLesson(lesson, s, ex, report, offs, daily) {
 function pitchStep(tg, s, box, { autoStart = false, msg = 'Sing the dark bars; you hear each note first.' } = {}) {
   return new Promise(resolve => {
     box.innerHTML = `<div class="stage" id="lstage" style="height:min(40vh,360px)"></div>
-      <div class="controls"><button class="primary" id="lgo">▶ Start</button><span class="dim small" id="lmsg">${esc(msg)}</span></div>`;
+      <div class="controls"><button class="primary" id="lgo">Start</button><span class="dim small" id="lmsg">${esc(msg)}</span></div>`;
     const run = runPracticeOnce($('#lstage'), tg, s);
     const btn = $('#lgo');
     let started = false;
@@ -646,8 +646,8 @@ function pitchStep(tg, s, box, { autoStart = false, msg = 'Sing the dark bars; y
       if (run.P.playing) return run.P.stop(false);
       if (started) return;
       if (needsTimingCheck() && !(await timingCheck())) return;
-      started = true; btn.textContent = '■ Stop';
-      try { await run.start(); } catch (e) { started = false; btn.textContent = '▶ Start'; toast(e.message, 6000); }
+      started = true; btn.textContent = 'Stop';
+      try { await run.start(); } catch (e) { started = false; btn.textContent = 'Start'; toast(e.message, 6000); }
     };
     btn.onclick = go;
     run.done.then(r => { btn.disabled = true; btn.textContent = 'Done'; resolve(r); });
@@ -714,7 +714,7 @@ function breathLesson(lesson, s, ex, report, offs) {
       <div class="tuner" id="bsec">0.0 s</div>
       <div class="meter" style="height:18px"><i id="blevel" style="left:0;top:0;height:18px;width:0;border-radius:99px;background:var(--accent)"></i></div>
       <p class="dim small" id="bmsg">Press Start, take a low breath, then hiss “sss” as evenly as you can.</p>
-      <div class="row"><button class="primary" id="bgo">▶ Start</button></div></div>`;
+      <div class="row"><button class="primary" id="bgo">Start</button></div></div>`;
   $('#bgo').onclick = async () => {
     $('#bgo').disabled = true;
     try { await startMic(); } catch (e) { $('#bgo').disabled = false; return toast(e.message, 6000); }
@@ -736,7 +736,7 @@ function breathLesson(lesson, s, ex, report, offs) {
         best = Math.max(best, len);
         if (cv <= ease().even) bestEven = Math.max(bestEven, len);
         $('#bsec').textContent = `${len.toFixed(1)} s`;
-        $('#bmsg').textContent = len >= need && cv <= ease().even ? `That’s ${need} s, nice and even ✓` : cv <= ease().even ? 'Nice and even…' : 'Try to keep it more even';
+        $('#bmsg').textContent = len >= need && cv <= ease().even ? `That’s ${need} s, nice and even` : cv <= ease().even ? 'Nice and even…' : 'Try to keep it more even';
       } else if (runStart !== null && ++quietFor > 15) { runStart = null; }
       last = now;
       if ((now - t0) / 1000 > need + 15 || (bestEven >= need && runStart === null)) {
@@ -756,7 +756,7 @@ function homeNoteLesson(lesson, s, ex, report, offs) {
     pitchStep(BUILD.sustain(p, s), s, ex).then(report);
   };
   ex.innerHTML = `<div class="card"><p>${C.homeNote != null ? `Your home note is <b>${noteName(C.homeNote)}</b>. ` : ''}Press the button and say “hey” three times, like you’re greeting someone.</p>
-    <div class="row"><button class="primary" id="hgo">🎙 Listen to me speak</button>${C.homeNote != null ? '<button id="hskip">Use my home note</button>' : ''}</div>
+    <div class="row"><button class="primary" id="hgo">Listen to me speak</button>${C.homeNote != null ? '<button id="hskip">Use my home note</button>' : ''}</div>
     <p class="dim small" id="hmsg"></p></div>`;
   $('#hskip')?.addEventListener('click', sing);
   $('#hgo').onclick = async () => {
@@ -783,8 +783,8 @@ function setupLesson(lesson, s, ex, report) {
   const timingDone = () => { try { return localStorage.getItem(LAT_KEY) !== null; } catch { return false; } };
   const draw = () => {
     ex.innerHTML = `<div class="card">
-      <div class="row"><span class="grow">${rangeDone() ? '✅' : '1.'} Find your comfortable range (${noteName(s.rangeLow)}–${noteName(s.rangeHigh)} now)</span><a class="btn ${rangeDone() ? '' : 'primary'}" href="#/range">Range test</a></div>
-      <div class="row" style="margin-top:10px"><span class="grow">${timingDone() ? '✅' : '2.'} Measure your headphone delay</span><button class="${timingDone() ? '' : 'primary'}" id="tc">Timing check</button></div>
+      <div class="row"><span class="grow">${rangeDone() ? ico('check') : '1.'} Find your comfortable range (${noteName(s.rangeLow)}–${noteName(s.rangeHigh)} now)</span><a class="btn ${rangeDone() ? '' : 'primary'}" href="#/range">Range test</a></div>
+      <div class="row" style="margin-top:10px"><span class="grow">${timingDone() ? ico('check') : '2.'} Measure your headphone delay</span><button class="${timingDone() ? '' : 'primary'}" id="tc">Timing check</button></div>
       <p class="dim small" style="margin-top:12px">The colours: <span style="color:var(--green)">green</span> within ${s.greenCents}¢, <span style="color:var(--amber)">amber</span> within ${s.amberCents}¢, <span style="color:var(--red)">red</span> further off. A cent is a hundredth of a semitone.</p></div>`;
     $('#tc').onclick = async () => { await timingCheck(); draw(); };
     if (rangeDone() && timingDone()) report({ res: null, P: null, extra: {} });
@@ -826,10 +826,10 @@ async function pickSongLesson(lesson, s, ex, report) {
   songs.sort((a, b) => (b.fit ?? 0) - (a.fit ?? 0));
   ex.innerHTML = `<div class="card"><p class="dim small">Sorted by how much of each song sits in your range at its best octave. Over 90% is ideal; on the song page you can also shift the key.</p>
     ${songs.map(x => `<div class="row lesson-row open"><span class="grow"><b>${esc(x.title)}</b> <span class="dim small">${x.fit != null ? Math.round(100 * x.fit) + '% in range' : ''}</span></span>
-      <button data-pick="${x.id}" class="${C.courseSong === x.id ? 'primary' : ''}">${C.courseSong === x.id ? 'Chosen ✓' : 'Choose'}</button></div>`).join('')}</div>`;
+      <button data-pick="${x.id}" class="${C.courseSong === x.id ? 'primary' : ''}">${C.courseSong === x.id ? 'Chosen' : 'Choose'}</button></div>`).join('')}</div>`;
   ex.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => {
     C.courseSong = b.dataset.pick; saveCourse();
-    ex.querySelectorAll('[data-pick]').forEach(x => { x.textContent = x === b ? 'Chosen ✓' : 'Choose'; x.classList.toggle('primary', x === b); });
+    ex.querySelectorAll('[data-pick]').forEach(x => { x.textContent = x === b ? 'Chosen' : 'Choose'; x.classList.toggle('primary', x === b); });
     report({ res: null, P: null, extra: { passed: true, detail: songs.find(x => x.id === b.dataset.pick).title } });
   });
 }
@@ -906,7 +906,7 @@ function setupSongLesson(lessonId, ui) {
           if (!liked || !fix) return toast('Write both, even a few words');
           (C.notes[ui.id] ||= []).push({ liked, fix, at: Date.now() });
           recordAttempt(lessonId, res.score, true);
-          msg.innerHTML = `Saved. <b>Lesson ${lessonId} passed ✓</b> <a href="#/lessons">Back to lessons</a>`;
+          msg.innerHTML = `Saved. <b>Lesson ${lessonId} passed</b> <a href="#/lessons">Back to lessons</a>`;
         };
         recordAttempt(lessonId, res.score, false);
         return;
@@ -918,7 +918,7 @@ function setupSongLesson(lessonId, ui) {
         C.finale = { songId: ui.id, title: ui.song.title, score: Math.round(res.score), at: Date.now(), runId: run?.id ?? null };
         saveCourse();
       }
-      msg.innerHTML = passed ? `<b>Lesson ${lessonId} passed ✓</b> (${Math.round(res.score)}%).${detail} <a href="#/lessons">Back to lessons</a>`
+      msg.innerHTML = passed ? `<b>Lesson ${lessonId} passed</b> (${Math.round(res.score)}%).${detail} <a href="#/lessons">Back to lessons</a>`
         : `${Math.round(res.score ?? 0)}%, not yet ${ease().score}%.${detail} Loop the section and try again.`;
     },
   };
@@ -966,7 +966,7 @@ async function pinFinale() {
     if (!box || !C.finale) return;
     let take = null;
     if (C.finale.runId) { try { take = (await api(`/api/runs/${C.finale.runId}`)).take; } catch { /* deleted */ } }
-    box.innerHTML = `<div class="card pass"><b>📌 Course finale</b> · ${esc(C.finale.title)} · ${C.finale.score}% · ${fmtDate(C.finale.at / 1000)}
+    box.innerHTML = `<div class="card pass"><b>Course finale</b> · ${esc(C.finale.title)} · ${C.finale.score}% · ${fmtDate(C.finale.at / 1000)}
       ${take ? `<p><audio controls src="/media/takes/${esc(take)}"></audio></p>` : ''}</div>`;
   }, 300);
 }
