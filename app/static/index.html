@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#14161c">
+<meta name="theme-color" content="#0e1015">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Vocal Lab">
 <title>Vocal Lab</title>
@@ -12,22 +12,39 @@
 <body>
 <header class="top">
   <a href="#/" class="brand">Vocal&nbsp;Lab</a>
-  <button id="micBtn" class="micbtn" type="button" data-state="off" title="Start the microphone">🎤 <span>Start mic</span><b><i></i></b></button>
-  <nav>
-    <a href="#/lessons" data-nav="lessons">Lessons</a>
+
+  <nav class="main-nav" aria-label="Primary">
     <a href="#/" data-nav="songs">Songs</a>
-    <a href="#/find" data-nav="find">Find songs</a>
-    <a href="#/drills" data-nav="drills">Warm-ups</a>
-    <a href="#/ear" data-nav="ear">Ear</a>
-    <a href="#/range" data-nav="range">Range</a>
+    <a href="#/lessons" data-nav="lessons">Lessons</a>
+    <details class="nav-group" id="practiceMenu">
+      <summary>Practice</summary>
+      <div class="nav-pop">
+        <a href="#/drills" data-nav="drills">Warm-ups</a>
+        <a href="#/ear" data-nav="ear">Ear training</a>
+        <a href="#/range" data-nav="range">Range &amp; tuner</a>
+        <a href="#/find" data-nav="find">Find songs</a>
+      </div>
+    </details>
     <a href="#/history" data-nav="history">Progress</a>
-    <a href="/coach">Coach β</a>
-    <a href="#/settings" data-nav="settings" aria-label="Settings">⚙</a>
-    <a href="/logout" id="logout" hidden>Sign out</a>
   </nav>
+
+  <div class="top-utils">
+    <button id="micBtn" class="micbtn" type="button" data-state="off" title="Start the microphone">🎤 <span>Mic</span><b><i></i></b></button>
+    <a href="/coach" class="util-pill">Coach β</a>
+    <a href="#/settings" data-nav="settings" class="util-icon" aria-label="Settings" title="Settings">⚙</a>
+    <a href="/logout" id="logout" class="util-icon" hidden>Sign out</a>
+  </div>
 </header>
+
 <main id="view"></main>
 <div id="toast" hidden></div>
+
+<script>
+document.addEventListener('click', e => {
+  const m = document.getElementById('practiceMenu');
+  if (m && m.open && (!m.contains(e.target) || e.target.closest('a'))) m.open = false;
+});
+</script>
 <script src="/static/mic-filter.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/editor.js"></script>
