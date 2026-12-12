@@ -452,10 +452,12 @@ function centsOff(userMidi, target, octaveFree) {
   return c;
 }
 
-function gradeNote(note, s) {
+// key: which cents each frame is graded on. 'c' = what the run is judged against (the singer's
+// line or the block), 'cb' = always the block (kept so both scores can be shown).
+function gradeNote(note, s, key = 'c') {
   const dur = note.t1 - note.t0;
   const tw = Math.min(0.15, dur * 0.3);
-  const fr = note.frames;
+  const fr = key === 'c' ? note.frames : note.frames.map(f => ({ ...f, c: f[key] === undefined ? f.c : f[key] }));
   if (!fr.length) return null;
   const hold = fr.filter(f => f.dt >= tw);
   const holdScore = hold.length
@@ -494,6 +496,23 @@ function bestOffset(notes, trail, s, tune = 0) {
   const real = best.score - base >= 0.04 && Math.abs(best.off) <= 0.56;
   return { off: real ? Math.round(best.off * 100) / 100 : 0, score: best.score, gain: best.score - base };
 }
+
+/* The singer's pitch line, smoothed for judging: the median over ~170 ms, so their vibrato
+ * and tiny wobbles aren't something you have to copy. null where under half the window is sung. */
+function smoothLine(contour, half = 8) {
+  const out = new Array(contour.length).fill(null), win = [];
+  for (let i = 0; i < contour.length; i++) {
+    if (contour[i] === null) continue;
+    win.length = 0;
+    for (let j = Math.max(0, i - half); j <= Math.min(contour.length - 1, i + half); j++) if (contour[j] !== null) win.push(contour[j]);
+    if (win.length < half + 1) continue;
+    win.sort((a, b) => a - b);
+    out[i] = win[win.length >> 1];
+  }
+  return out;
+}
+const LINE_SLACK_S = 0.1;      // your pitch may match the singer's line up to this early or late
+const LINE_TRUST_ST = 1;       // the line only counts where it's within a semitone of the block
 
 function findNote(notes, t) {
   let lo = 0, hi = notes.length - 1;
@@ -564,8 +583,13 @@ class Practice {
     // rate < 1 = slowed-down audio: song time runs at rate × real time. Latency stays in real seconds.
     const rate = this.rate = this.audio.rate || 1;
     this.latency = autoLatency() + deviceLatencyMs() / 1000;
-    for (const n of this.notes) if (n.t1 > from && n.t0 < to) { n.frames = []; n.result = null; }
+    for (const n of this.notes) if (n.t1 > from && n.t0 < to) { n.frames = []; n.result = null; n.resultBlock = null; }
     this.trail = [];
+    // Judge against the singer's line (songs only, and not on a harmony part, where the line is
+    // the melody and not what you're singing). Lessons and drills have no line: blocks.
+    const tg = this.target;
+    this.useLine = s.judgeBy !== 'notes' && !!tg.contour?.length && !!tg.hop && this.isMelody !== false && (this.contourShift ?? this.shift) === this.shift;
+    if (this.useLine && this.lineSrc !== tg.contour) { this.line = smoothLine(tg.contour); this.lineSrc = tg.contour; }
     // Your loudness is shown against your own loud singing on this device (remembered between runs).
     this.loudPeak = loudRef(); this.loudSung = []; this._ld = null;
     this.octVotes = []; this.oct = this.lastOct || 0;   // start from last run's octave: no spike on the first note
@@ -611,8 +635,10 @@ class Practice {
 
   // notes: the part to sing (melody or a harmony line), before shifting.
   // shift: semitones added to those notes. contourShift: where to draw the original melody line.
-  setPart(notes, shift, contourShift = shift) {
+  // isMelody: false for a harmony part (the singer's line is then not what you sing).
+  setPart(notes, shift, contourShift = shift, isMelody = true) {
     if (this.playing) return;
+    this.isMelody = isMelody;
     this.target.notes = notes;
     if (shift !== this.shift) this.lastOct = 0;   // notes moved octave: relearn where you sing
     this.shift = shift;
@@ -629,9 +655,13 @@ class Practice {
     if (t < this.section.from - 0.2 || t > this.section.to) return;
     const s = this.opts.settings;
     const n = findNote(this.notes, t);
-    let c = null;
-    if (n && f.midi !== null) c = centsOff(f.midi, n.midi + this.tune, s.octaveFree);
-    if (n && t >= this.section.from) n.frames.push({ dt: t - n.t0, c, rms: f.rms });
+    let cb = null;   // cents from the block
+    if (n && f.midi !== null) cb = centsOff(f.midi, n.midi + this.tune, s.octaveFree);
+    // cents from the singer's line: the closest match within ±LINE_SLACK_S; the block where the
+    // line is missing or strays more than a semitone from it (screams, bleed, octave slips)
+    const cl = this.useLine && cb !== null ? this.lineCents(f.midi, t, n, s) : null;
+    const c = cl ?? cb;
+    if (n && t >= this.section.from) n.frames.push({ dt: t - n.t0, c, cb, line: cl !== null, rms: f.rms });
     // Which octave you're singing in, relative to the notes: a vote over the last ~0.5 s of sung
     // notes. A man singing along in the original singer's octave over an "octave down" part
     // reads +1, and so does anyone singing the melody up an octave.
@@ -646,7 +676,7 @@ class Practice {
     // Draw your line in the notes' octave, between notes too. Before this, only frames over a
     // note were folded down, so every gap and every early start shot off the top of the chart.
     let show = f.midi === null ? null : f.midi - 12 * this.oct;
-    if (show !== null && s.octaveFree && n) show = n.midi + this.tune + c / 100;   // exactly as graded
+    if (show !== null && s.octaveFree && n) show = n.midi + this.tune + cb / 100;   // folded into the block's octave
     // loudness in dB (mic full scale), lightly smoothed; drawn in the band under the melody
     const db = f.rms > 1e-4 ? 20 * Math.log10(f.rms) : null;
     this._ld = db === null ? null : this._ld == null ? db : this._ld * 0.6 + db * 0.4;
@@ -655,7 +685,28 @@ class Practice {
     this.opts.onFrame?.(f, t, n, c);
     this.current = { midi: f.midi, c, n, oct: this.oct };
     // grade notes that have finished
-    for (const m of this.notes) if (!m.result && m.t1 < t && m.t0 >= this.section.from && m.frames.length) m.result = gradeNote(m, s);
+    for (const m of this.notes) if (!m.result && m.t1 < t && m.t0 >= this.section.from && m.frames.length) this.grade(m, s);
+  }
+
+  grade(m, s) {
+    m.result = gradeNote(m, s);
+    m.resultBlock = this.useLine ? gradeNote(m, s, 'cb') : m.result;
+  }
+
+  // Signed cents from the singer's (smoothed) line, or null if the line can't be trusted here.
+  lineCents(midi, t, n, s) {
+    const L = this.line, hop = this.target.hop;
+    const sh = this.contourShift ?? this.shift, lt = n.midi + this.tune;
+    const i0 = Math.max(0, Math.round((t - LINE_SLACK_S) / hop)), i1 = Math.min(L.length - 1, Math.round((t + LINE_SLACK_S) / hop));
+    let best = null;
+    for (let i = i0; i <= i1; i++) {
+      if (L[i] === null) continue;
+      const r = L[i] + sh;
+      if (Math.abs(r - lt) > LINE_TRUST_ST) continue;
+      const c = centsOff(midi, r, s.octaveFree);
+      if (best === null || Math.abs(c) < Math.abs(best)) best = c;
+    }
+    return best;
   }
 
   async stop(finished = false) {
@@ -669,7 +720,7 @@ class Practice {
     this.master?.disconnect();
     this.unsub?.();
     const s = this.opts.settings;
-    for (const m of this.notes) if (!m.result && m.t0 >= this.section.from && m.t1 <= reached && m.frames.length) m.result = gradeNote(m, s);
+    for (const m of this.notes) if (!m.result && m.t0 >= this.section.from && m.t1 <= reached && m.frames.length) this.grade(m, s);
     if (!s.octaveFree && this.oct && reached - this.section.from > 5) {
       toast(`You sang ${Math.abs(this.oct) === 1 ? 'an octave' : Math.abs(this.oct) + ' octaves'} ${this.oct > 0 ? 'above' : 'below'} the notes, so they scored as misses. Change "Sing it" to match where you sing, or tick "Any octave counts".`, 9000);
     }
@@ -686,13 +737,17 @@ class Practice {
     const score = totalDur ? 100 * graded.reduce((a, n) => a + n.result.score * (n.t1 - n.t0), 0) / totalDur : null;
     const biases = graded.map(n => n.result.bias).filter(b => b !== null);
     const bias = biases.length ? biases.reduce((a, b) => a + b, 0) / biases.length : null;
+    // the same run scored on the blocks, and how much of your singing the singer's line judged
+    const blockScore = totalDur && this.useLine ? 100 * graded.reduce((a, n) => a + (n.resultBlock || n.result).score * (n.t1 - n.t0), 0) / totalDur : score;
+    const sungFr = graded.flatMap(n => n.frames.filter(f => f.cb !== null));
+    const lineShare = this.useLine && sungFr.length ? sungFr.filter(f => f.line).length / sungFr.length : 0;
     if (this.loudSung?.length > 300) {   // 3 s of singing: remember how loud "loud" is on this mic
       const v = [...this.loudSung].sort((a, b) => a - b)[Math.floor(this.loudSung.length * 0.98)];
       try { localStorage.setItem('vl-loud-peak', v.toFixed(1)); } catch { /* ignore */ }
     }
     const off = this.trail.length > 100 ? bestOffset(this.notes, this.trail, s, this.tune) : { off: 0 };
     return {
-      finished, score, take, takeSync, bias, timingOffset: off.off / this.rate,   // real seconds, for the device setting
+      finished, score, blockScore, judgedBy: this.useLine ? 'line' : 'notes', lineShare, take, takeSync, bias, timingOffset: off.off / this.rate,   // real seconds, for the device setting
       speed: Math.round(this.rate * 100),
       notes: graded.map(n => ({ midi: n.midi, t0: n.t0, score: +n.result.score.toFixed(3), bias: n.result.bias === null ? null : Math.round(n.result.bias) })),
       section: this.section,
@@ -907,6 +962,7 @@ async function saveRun(kind, ref, title, res, extra = {}) {
   fd.append('meta', JSON.stringify({
     kind, ref, title, score: res.score === null ? null : +res.score.toFixed(1),
     details: { notes: res.notes, bias: res.bias, section: res.section, timingOffset: res.timingOffset,
+      judgedBy: res.judgedBy, ...(res.judgedBy === 'line' ? { blockScore: res.blockScore == null ? null : +res.blockScore.toFixed(1), lineShare: +res.lineShare.toFixed(2) } : {}),
       ...(res.take && res.takeSync ? { takeSync: res.takeSync } : {}), ...extra },
   }));
   if (res.take && res.take.size > 2000) fd.append('take', res.take, 'take');
@@ -925,6 +981,7 @@ function resultsHTML(res, s) {
     <div class="stat"><span class="dim small">Tendency</span><b>${biasTxt}</b></div>
     <div class="stat"><span class="dim small">Weakest notes</span><b>${worst.join(' ') || '–'}</b></div>
   </div>
+  ${res.judgedBy === 'line' && res.blockScore != null ? `<p class="small dim">Judged against the singer’s line (${Math.round(res.lineShare * 100)}% of your singing; the rest against the note blocks). Against the note blocks only: ${Math.round(res.blockScore)}%.</p>` : ''}
   ${Math.abs(off) >= 60 ? `<p class="small">Your pitch lines up best with the notes when shifted by ${off} ms. Bluetooth headphones usually need this once. <button data-latency="${off}">Add ${off} ms for this device</button></p>` : ''}
   ${res.take ? `<p><audio controls src="${URL.createObjectURL(res.take)}"></audio></p>` : ''}
   </div>`;
@@ -983,7 +1040,9 @@ function coachRunFields(res, P) {
   return {
     pitchAccuracy: res?.score != null ? Math.round(res.score * 10) / 10 : undefined,
     detectedRange, missedNotes, tendency, weakestNotes, targetNotes,
-    details: 'Score is the app’s grade per note (70% holding within the green/amber cents window, 15% clean start, 15% transition), weighted by note length. ' + lines.join('; ') + '.',
+    details: 'Score is the app’s grade per note (70% holding within the green/amber cents window, 15% clean start, 15% transition), weighted by note length. '
+      + (res?.judgedBy === 'line' ? `Pitch judged against the original singer’s smoothed pitch line (±0.1 s timing slack) for ${Math.round((res.lineShare || 0) * 100)}% of the singing, the note blocks elsewhere; against the blocks alone the score is ${Math.round(res.blockScore)}%. ` : '')
+      + lines.join('; ') + '.',
     sungSeconds: sung.length / 100,
   };
 }
@@ -1752,6 +1811,7 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
       ${an.backing ? `<label>Backing vocals <input type="range" id="vBack" min="0" max="1.2" step="0.05" value="${songPref('all', 'vBack', '0.9')}"></label>` : ''}
       <label>Guide vocal <input type="range" id="vVoc" min="0" max="1.2" step="0.05" value="0.3"></label>
       <label><input type="checkbox" id="octFree" ${s.octaveFree ? 'checked' : ''}> Any octave counts</label>
+      <label><input type="checkbox" id="judgeLine" ${s.judgeBy !== 'notes' ? 'checked' : ''}> Judge against the singer’s line</label>
       <label><input type="checkbox" id="contour" checked> Show melody line</label>
       <label><input type="checkbox" id="showLoud" ${showLoudness() ? 'checked' : ''}> Show loudness</label>
       <label><input type="checkbox" id="showLyr" ${songPref('all', 'lyrics', '1') === '1' ? 'checked' : ''}> Show lyrics</label>
@@ -1796,7 +1856,7 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
       OCTAVE_CHOICES.slice().sort((a, b) => b - a).map(k => `<option value="${k}">${k === 0 ? 'Original octave' : octaveLabel(k)[0].toUpperCase() + octaveLabel(k).slice(1)}</option>`).join('');
     $('#oct').value = [...$('#oct').options].some(o => o.value === keep) ? keep : 'auto';
     const k = octChoice();
-    P.setPart(base, tr + k, tr + k);
+    P.setPart(base, tr + k, tr + k, part === 'melody' || !key);
     const ms = P.notes.map(n => n.midi).sort((x, y) => x - y);
     const total = P.notes.reduce((a, n) => a + n.t1 - n.t0, 0) || 1;
     const inside = P.notes.reduce((a, n) => a + (n.midi >= s.rangeLow && n.midi <= s.rangeHigh ? n.t1 - n.t0 : 0), 0);
@@ -1878,6 +1938,7 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
   $('#vBack') && ($('#vBack').oninput = e => { vols.backing = +e.target.value; P.setVolume('backing', vols.backing); setSongPref('all', 'vBack', e.target.value); });
   $('#vVoc').oninput = e => { vols.vocals = +e.target.value; P.setVolume('vocals', vols.vocals); };
   $('#octFree').onchange = e => { s.octaveFree = e.target.checked; saveSettings({ octaveFree: s.octaveFree }); };
+  $('#judgeLine').onchange = e => { s.judgeBy = e.target.checked ? 'line' : 'notes'; saveSettings({ judgeBy: s.judgeBy }); };
   $('#secToggle').onclick = () => { $('#secBox').hidden = !$('#secBox').hidden; };
   $('#setA').onclick = () => { $('#from').value = fmtTime(P.now()); };
   $('#setB').onclick = () => { $('#to').value = fmtTime(P.now()); };
@@ -2469,6 +2530,7 @@ route(/^\/settings$/, async () => {
       <label>Amber zone (cents) <input type="number" name="amberCents" min="10" max="120" value="${s.amberCents}"></label>
       <label>Scroll speed (px/s) <input type="number" name="pxPerSecond" min="60" max="400" step="10" value="${s.pxPerSecond}"></label>
       <label><input type="checkbox" name="octaveFree" ${s.octaveFree ? 'checked' : ''}> Any octave counts</label>
+      <label>Judge songs against <select name="judgeBy"><option value="line"${s.judgeBy !== 'notes' ? ' selected' : ''}>The singer’s line</option><option value="notes"${s.judgeBy === 'notes' ? ' selected' : ''}>The note blocks</option></select></label>
       <label><input type="checkbox" name="recordTakes" ${s.recordTakes ? 'checked' : ''}> Record my takes</label>
       <label><input type="checkbox" name="coachInline" ${s.coachInline !== false ? 'checked' : ''}> Coach on results (AI feedback under lesson and song scores)</label>
       <label><input type="checkbox" name="echoCancellation" ${s.echoCancellation ? 'checked' : ''}> Echo cancellation (only if you can't use headphones)</label>

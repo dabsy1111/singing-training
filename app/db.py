@@ -45,6 +45,7 @@ DEFAULT_SETTINGS = {
     "greenCents": 25,
     "amberCents": 50,
     "octaveFree": False,
+    "judgeBy": "line",       # songs: "line" = the singer's smoothed pitch line (blocks where it's missing), "notes" = the blocks
     "echoCancellation": False,
     "recordTakes": True,
     "pxPerSecond": 140,
