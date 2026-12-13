@@ -48,6 +48,8 @@ ROFORMERS = {"roformer": "vocals_mel_band_roformer.ckpt"}
 SEPARATOR = os.environ.get("SEPARATOR", "roformer").strip() or "roformer"
 SEPARATOR_ID = DEMUCS_MODEL if SEPARATOR == "demucs" else ROFORMERS.get(SEPARATOR, SEPARATOR)
 THREADS = int(os.environ.get("PROCESS_THREADS", str(os.cpu_count() or 4)))
+# Generous limits for CPU-only servers; zero disables the limit.
+SEPARATION_TIMEOUT = float(os.environ.get("SEPARATION_TIMEOUT_SECONDS", "7200")) or None
 PLAYBACK_RATE = 32000   # matches the AudioContext rate the browser uses
 HOP_S = 0.01            # 100 pitch frames per second
 
@@ -945,10 +947,20 @@ def run(cmd):
 # --------------------------------------------------------------------------
 
 def separate(src: Path, d: Path):
+    try:
+        _separate(src, d)
+    except subprocess.TimeoutExpired as exc:
+        for name in ("vocals.wav", "no_vocals.wav"):
+            (d / name).unlink(missing_ok=True)
+        raise PipelineError("Vocal separation timed out; retry or increase SEPARATION_TIMEOUT_SECONDS") from exc
+
+
+def _separate(src: Path, d: Path):
     if SEPARATOR != "demucs":
         env = dict(os.environ, OMP_NUM_THREADS=str(THREADS))
         p = subprocess.run([sys.executable, "-m", "app.roformer", str(src), str(d), SEPARATOR_ID],
-                           capture_output=True, text=True, env=env, cwd=str(Path(__file__).parent.parent))
+                           capture_output=True, text=True, env=env, cwd=str(Path(__file__).parent.parent),
+                           timeout=SEPARATION_TIMEOUT)
         if p.returncode != 0 or not (d / "vocals.wav").exists():
             raise PipelineError("Vocal separation failed: " + (p.stderr or p.stdout)[-1500:])
         return
@@ -956,7 +968,7 @@ def separate(src: Path, d: Path):
     cmd = [sys.executable, "-m", "demucs.separate", "-n", DEMUCS_MODEL, "--two-stems", "vocals",
            "-d", "cpu", "-j", "1", "-o", str(out), str(src)]
     env = dict(os.environ, OMP_NUM_THREADS=str(THREADS))
-    p = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=SEPARATION_TIMEOUT)
     if p.returncode != 0:
         raise PipelineError("Demucs failed: " + (p.stderr or p.stdout)[-1500:])
     stem_dir = out / DEMUCS_MODEL / src.stem
