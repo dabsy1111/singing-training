@@ -21,6 +21,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+import resource
 from pathlib import Path
 
 import numpy as np
@@ -49,7 +51,8 @@ THREADS = int(os.environ.get("PROCESS_THREADS", str(os.cpu_count() or 4)))
 PLAYBACK_RATE = 32000   # matches the AudioContext rate the browser uses
 HOP_S = 0.01            # 100 pitch frames per second
 
-_jobs: "queue.Queue[tuple[str, dict]]" = queue.Queue()
+_jobs: "queue.Queue[tuple[str, dict, float]]" = queue.Queue()
+_perf = threading.local()
 
 
 class PipelineError(Exception):
@@ -65,7 +68,7 @@ def song_dir(song_id: str) -> Path:
 # --------------------------------------------------------------------------
 
 def enqueue(song_id: str, job: dict):
-    _jobs.put((song_id, job))
+    _jobs.put((song_id, job, time.monotonic()))
 
 
 def start_worker():
@@ -77,9 +80,16 @@ def _worker():
     import torch
     torch.set_num_threads(THREADS)
     while True:
-        song_id, job = _jobs.get()
+        song_id, job, queued_at = _jobs.get()
+        started = time.monotonic()
+        _perf.stage = None
+        _perf.started = started
+        outcome = "error"
+        log.info("perf song=%s queue_wait_s=%.3f pending=%d threads=%d separator=%s",
+                 song_id, started - queued_at, _jobs.qsize(), THREADS, SEPARATOR_ID)
         try:
             process(song_id, job)
+            outcome = "completed"
         except Exception as e:  # noqa: BLE001 - surface any failure to the UI
             log.exception("song %s failed", song_id)
             s = db.get_song(song_id) or {}
@@ -88,10 +98,25 @@ def _worker():
             msg = str(e) if isinstance(e, PipelineError) else f"{type(e).__name__}: {e}"
             db.update_song(song_id, status="error", stage=None, error=msg[:2000])
         finally:
+            _finish_stage(song_id)
+            log.info("perf song=%s outcome=%s total_s=%.3f worker_peak_rss_mib=%.1f",
+                     song_id, outcome, time.monotonic() - started,
+                     resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
             _jobs.task_done()
 
 
+def _finish_stage(song_id):
+    previous = getattr(_perf, "stage", None)
+    if previous is not None:
+        log.info("perf song=%s stage=%r elapsed_s=%.3f",
+                 song_id, previous, time.monotonic() - _perf.started)
+        _perf.stage = None
+
+
 def stage(song_id, text):
+    _finish_stage(song_id)
+    _perf.stage = text
+    _perf.started = time.monotonic()
     log.info("%s: %s", song_id, text)
     db.update_song(song_id, status="processing", stage=text)
 
