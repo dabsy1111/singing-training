@@ -51,8 +51,10 @@ THREADS = int(os.environ.get("PROCESS_THREADS", str(os.cpu_count() or 4)))
 PLAYBACK_RATE = 32000   # matches the AudioContext rate the browser uses
 HOP_S = 0.01            # 100 pitch frames per second
 
-_jobs: "queue.Queue[tuple[str, dict, float]]" = queue.Queue()
+_jobs: "queue.Queue[tuple[str, dict, float, tuple[str, str]]]" = queue.Queue()
 _perf = threading.local()
+_pending = set()
+_pending_lock = threading.Lock()
 
 
 class PipelineError(Exception):
@@ -68,7 +70,14 @@ def song_dir(song_id: str) -> Path:
 # --------------------------------------------------------------------------
 
 def enqueue(song_id: str, job: dict):
-    _jobs.put((song_id, job, time.monotonic()))
+    # Coalesce identical work only; distinct edits must still be processed.
+    key = (song_id, json.dumps(job, sort_keys=True, separators=(",", ":")))
+    with _pending_lock:
+        if key in _pending:
+            log.info("perf song=%s duplicate job skipped", song_id)
+            return
+        _pending.add(key)
+        _jobs.put((song_id, job, time.monotonic(), key))
 
 
 def start_worker():
@@ -80,8 +89,10 @@ def _worker():
     import torch
     torch.set_num_threads(THREADS)
     while True:
-        song_id, job, queued_at = _jobs.get()
+        song_id, job, queued_at, key = _jobs.get()
         started = time.monotonic()
+        cpu_started = time.process_time()
+        children_started = resource.getrusage(resource.RUSAGE_CHILDREN)
         _perf.stage = None
         _perf.started = started
         outcome = "error"
@@ -102,6 +113,14 @@ def _worker():
             log.info("perf song=%s outcome=%s total_s=%.3f worker_peak_rss_mib=%.1f",
                      song_id, outcome, time.monotonic() - started,
                      resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+            children = resource.getrusage(resource.RUSAGE_CHILDREN)
+            cpu_s = time.process_time() - cpu_started
+            child_s = (children.ru_utime + children.ru_stime
+                       - children_started.ru_utime - children_started.ru_stime)
+            log.info("perf song=%s process_cpu_s=%.3f reaped_child_cpu_s=%.3f",
+                     song_id, cpu_s, child_s)
+            with _pending_lock:
+                _pending.discard(key)
             _jobs.task_done()
 
 
