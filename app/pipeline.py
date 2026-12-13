@@ -151,7 +151,7 @@ def process(song_id: str, job: dict):
     split_wanted = split_backing_wanted()
     if (job.get("unsplit") or (job.get("reanalyse") and not split_wanted and not needs_separating(d))) and is_split(d):
         return unsplit(song_id, d)
-    if job.get("reanalyse") and can_renote(d) and split_wanted and not needs_separating(d):
+    if job.get("reanalyse") and can_renote(d, split_wanted) and not needs_separating(d):
         return renote(song_id, d)
 
     if not src.exists():
@@ -461,9 +461,8 @@ def unsplit(song_id: str, d: Path):
     db.update_song(song_id, status="ready", stage=None, error=None, note_low=lo, note_high=hi)
 
 
-def can_renote(d: Path) -> bool:
-    """Songs from analysis v2 already have the lead vocal split out (vocals.mp3), so moving
-    them to v3 (GAME notes, loudness) only needs the melody step again, not Demucs."""
+def can_renote(d: Path, split_wanted: bool | None = None) -> bool:
+    """Reuse a completed guide when its vocal layout matches the requested layout."""
     p = d / "analysis.json"
     if not (p.exists() and (d / "vocals.mp3").exists()):
         return False
@@ -471,7 +470,16 @@ def can_renote(d: Path) -> bool:
         an = json.loads(p.read_text())
     except ValueError:
         return False
-    return an.get("v", 1) >= 2 and bool(an.get("lead_split")) and bool(an.get("backing"))
+    if split_wanted is None:
+        split_wanted = split_backing_wanted()
+    if an.get("v", 1) < 2 or not (d / "accompaniment.mp3").is_file():
+        return False
+    if split_wanted:
+        return bool(an.get("lead_split")) and is_split(d)
+    # Opt in to analysing the existing lossy guide rather than separating again.
+    return (os.environ.get("FAST_REANALYSE", "0") == "1"
+            and not an.get("lead_split") and not an.get("backing")
+            and an.get("separator") == SEPARATOR_ID)
 
 
 def needs_separating(d: Path) -> bool:
@@ -488,6 +496,7 @@ def needs_separating(d: Path) -> bool:
 def renote(song_id: str, d: Path):
     old = json.loads((d / "analysis.json").read_text())
     stage(song_id, "Finding the vocal melody")
+    log.info("perf song=%s reusing existing vocal guide", song_id)
     analysis = analyse_vocals(d / "vocals.mp3")
     for k in ("duration", "lead_split", "backing", "key", "vocal_fixes", "audio_rev", "separator"):
         if k in old:
