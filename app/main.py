@@ -198,7 +198,7 @@ def add_youtube(body: YouTubeIn):
 
 
 @app.post("/api/songs/upload")
-async def add_upload(file: UploadFile = File(...), title: str = Form("")):
+def add_upload(file: UploadFile = File(...), title: str = Form("")):
     song_id = uuid.uuid4().hex[:12]
     ext = Path(file.filename or "audio").suffix.lower()[:8] or ".bin"
     dst = UPLOAD_DIR / f"{song_id}{ext}"
@@ -820,7 +820,7 @@ def song_media(song_id: str, name: str):
 # --------------------------------------------------------------------------
 
 @app.post("/api/runs")
-async def add_run(meta: str = Form(...), take: UploadFile | None = File(None)):
+def add_run(meta: str = Form(...), take: UploadFile | None = File(None)):
     try:
         m = json.loads(meta)
     except json.JSONDecodeError:
