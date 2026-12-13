@@ -21,6 +21,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+import resource
 from pathlib import Path
 
 import numpy as np
@@ -46,10 +48,15 @@ ROFORMERS = {"roformer": "vocals_mel_band_roformer.ckpt"}
 SEPARATOR = os.environ.get("SEPARATOR", "roformer").strip() or "roformer"
 SEPARATOR_ID = DEMUCS_MODEL if SEPARATOR == "demucs" else ROFORMERS.get(SEPARATOR, SEPARATOR)
 THREADS = int(os.environ.get("PROCESS_THREADS", str(os.cpu_count() or 4)))
+# Generous limits for CPU-only servers; zero disables the limit.
+SEPARATION_TIMEOUT = float(os.environ.get("SEPARATION_TIMEOUT_SECONDS", "7200")) or None
 PLAYBACK_RATE = 32000   # matches the AudioContext rate the browser uses
 HOP_S = 0.01            # 100 pitch frames per second
 
-_jobs: "queue.Queue[tuple[str, dict]]" = queue.Queue()
+_jobs: "queue.Queue[tuple[str, dict, float, tuple[str, str]]]" = queue.Queue()
+_perf = threading.local()
+_pending = set()
+_pending_lock = threading.Lock()
 
 
 class PipelineError(Exception):
@@ -65,7 +72,14 @@ def song_dir(song_id: str) -> Path:
 # --------------------------------------------------------------------------
 
 def enqueue(song_id: str, job: dict):
-    _jobs.put((song_id, job))
+    # Coalesce identical work only; distinct edits must still be processed.
+    key = (song_id, json.dumps(job, sort_keys=True, separators=(",", ":")))
+    with _pending_lock:
+        if key in _pending:
+            log.info("perf song=%s duplicate job skipped", song_id)
+            return
+        _pending.add(key)
+        _jobs.put((song_id, job, time.monotonic(), key))
 
 
 def start_worker():
@@ -77,9 +91,18 @@ def _worker():
     import torch
     torch.set_num_threads(THREADS)
     while True:
-        song_id, job = _jobs.get()
+        song_id, job, queued_at, key = _jobs.get()
+        started = time.monotonic()
+        cpu_started = time.process_time()
+        children_started = resource.getrusage(resource.RUSAGE_CHILDREN)
+        _perf.stage = None
+        _perf.started = started
+        outcome = "error"
+        log.info("perf song=%s queue_wait_s=%.3f pending=%d threads=%d separator=%s",
+                 song_id, started - queued_at, _jobs.qsize(), THREADS, SEPARATOR_ID)
         try:
             process(song_id, job)
+            outcome = "completed"
         except Exception as e:  # noqa: BLE001 - surface any failure to the UI
             log.exception("song %s failed", song_id)
             s = db.get_song(song_id) or {}
@@ -88,10 +111,33 @@ def _worker():
             msg = str(e) if isinstance(e, PipelineError) else f"{type(e).__name__}: {e}"
             db.update_song(song_id, status="error", stage=None, error=msg[:2000])
         finally:
+            _finish_stage(song_id)
+            log.info("perf song=%s outcome=%s total_s=%.3f worker_peak_rss_mib=%.1f",
+                     song_id, outcome, time.monotonic() - started,
+                     resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+            children = resource.getrusage(resource.RUSAGE_CHILDREN)
+            cpu_s = time.process_time() - cpu_started
+            child_s = (children.ru_utime + children.ru_stime
+                       - children_started.ru_utime - children_started.ru_stime)
+            log.info("perf song=%s process_cpu_s=%.3f reaped_child_cpu_s=%.3f",
+                     song_id, cpu_s, child_s)
+            with _pending_lock:
+                _pending.discard(key)
             _jobs.task_done()
 
 
+def _finish_stage(song_id):
+    previous = getattr(_perf, "stage", None)
+    if previous is not None:
+        log.info("perf song=%s stage=%r elapsed_s=%.3f",
+                 song_id, previous, time.monotonic() - _perf.started)
+        _perf.stage = None
+
+
 def stage(song_id, text):
+    _finish_stage(song_id)
+    _perf.stage = text
+    _perf.started = time.monotonic()
     log.info("%s: %s", song_id, text)
     db.update_song(song_id, status="processing", stage=text)
 
@@ -107,7 +153,7 @@ def process(song_id: str, job: dict):
     split_wanted = split_backing_wanted()
     if (job.get("unsplit") or (job.get("reanalyse") and not split_wanted and not needs_separating(d))) and is_split(d):
         return unsplit(song_id, d)
-    if job.get("reanalyse") and can_renote(d) and split_wanted and not needs_separating(d):
+    if job.get("reanalyse") and can_renote(d, split_wanted) and not needs_separating(d):
         return renote(song_id, d)
 
     if not src.exists():
@@ -417,9 +463,8 @@ def unsplit(song_id: str, d: Path):
     db.update_song(song_id, status="ready", stage=None, error=None, note_low=lo, note_high=hi)
 
 
-def can_renote(d: Path) -> bool:
-    """Songs from analysis v2 already have the lead vocal split out (vocals.mp3), so moving
-    them to v3 (GAME notes, loudness) only needs the melody step again, not Demucs."""
+def can_renote(d: Path, split_wanted: bool | None = None) -> bool:
+    """Reuse a completed guide when its vocal layout matches the requested layout."""
     p = d / "analysis.json"
     if not (p.exists() and (d / "vocals.mp3").exists()):
         return False
@@ -427,7 +472,16 @@ def can_renote(d: Path) -> bool:
         an = json.loads(p.read_text())
     except ValueError:
         return False
-    return an.get("v", 1) >= 2 and bool(an.get("lead_split")) and bool(an.get("backing"))
+    if split_wanted is None:
+        split_wanted = split_backing_wanted()
+    if an.get("v", 1) < 2 or not (d / "accompaniment.mp3").is_file():
+        return False
+    if split_wanted:
+        return bool(an.get("lead_split")) and is_split(d)
+    # Opt in to analysing the existing lossy guide rather than separating again.
+    return (os.environ.get("FAST_REANALYSE", "0") == "1"
+            and not an.get("lead_split") and not an.get("backing")
+            and an.get("separator") == SEPARATOR_ID)
 
 
 def needs_separating(d: Path) -> bool:
@@ -444,6 +498,7 @@ def needs_separating(d: Path) -> bool:
 def renote(song_id: str, d: Path):
     old = json.loads((d / "analysis.json").read_text())
     stage(song_id, "Finding the vocal melody")
+    log.info("perf song=%s reusing existing vocal guide", song_id)
     analysis = analyse_vocals(d / "vocals.mp3")
     for k in ("duration", "lead_split", "backing", "key", "vocal_fixes", "audio_rev", "separator"):
         if k in old:
@@ -892,10 +947,20 @@ def run(cmd):
 # --------------------------------------------------------------------------
 
 def separate(src: Path, d: Path):
+    try:
+        _separate(src, d)
+    except subprocess.TimeoutExpired as exc:
+        for name in ("vocals.wav", "no_vocals.wav"):
+            (d / name).unlink(missing_ok=True)
+        raise PipelineError("Vocal separation timed out; retry or increase SEPARATION_TIMEOUT_SECONDS") from exc
+
+
+def _separate(src: Path, d: Path):
     if SEPARATOR != "demucs":
         env = dict(os.environ, OMP_NUM_THREADS=str(THREADS))
         p = subprocess.run([sys.executable, "-m", "app.roformer", str(src), str(d), SEPARATOR_ID],
-                           capture_output=True, text=True, env=env, cwd=str(Path(__file__).parent.parent))
+                           capture_output=True, text=True, env=env, cwd=str(Path(__file__).parent.parent),
+                           timeout=SEPARATION_TIMEOUT)
         if p.returncode != 0 or not (d / "vocals.wav").exists():
             raise PipelineError("Vocal separation failed: " + (p.stderr or p.stdout)[-1500:])
         return
@@ -903,7 +968,7 @@ def separate(src: Path, d: Path):
     cmd = [sys.executable, "-m", "demucs.separate", "-n", DEMUCS_MODEL, "--two-stems", "vocals",
            "-d", "cpu", "-j", "1", "-o", str(out), str(src)]
     env = dict(os.environ, OMP_NUM_THREADS=str(THREADS))
-    p = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=SEPARATION_TIMEOUT)
     if p.returncode != 0:
         raise PipelineError("Demucs failed: " + (p.stderr or p.stdout)[-1500:])
     stem_dir = out / DEMUCS_MODEL / src.stem
