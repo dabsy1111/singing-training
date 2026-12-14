@@ -59,13 +59,13 @@ def startup():
     db.init(DATA_DIR / "vocal-lab.db")
     coach.init()
     auth.init(DATA_DIR)
-    pipeline.start_worker()
     # Pick up anything that was interrupted by a restart.
     for s in db.list_songs():
         if s["status"] in ("queued", "processing"):
+            pipeline.recover_rebuild(s["id"])
             d = pipeline.song_dir(s["id"])
             pending = d / "pending.json"
-            if pending.exists():   # a lead/backing fix from the editor
+            if pending.exists():
                 try:
                     pipeline.enqueue(s["id"], json.loads(pending.read_text()))
                     db.update_song(s["id"], status="queued", stage="Waiting in queue (resumed)")
@@ -76,11 +76,12 @@ def startup():
             job = {"url": s["source"]} if (s["source"] or "").startswith("http") else {}
             if uploads:
                 job = {"upload": str(uploads[0])}
-            if job or (d / "source.wav").exists():
+            if job or (d / "source.wav").exists() or pipeline.can_renote(d):
                 db.update_song(s["id"], status="queued", stage="Waiting in queue (resumed)")
                 pipeline.enqueue(s["id"], job)
             else:
                 db.update_song(s["id"], status="error", stage=None, error="Interrupted and the source is gone; delete and re-add")
+    pipeline.start_worker()
 
 
 # --------------------------------------------------------------------------
@@ -324,6 +325,21 @@ def patch_song(song_id: str, body: SongPatch):
     return db.get_song(song_id)
 
 
+def _queue_update(song_id, job):
+    if not db.queue_song(song_id):
+        raise HTTPException(409, "This song is already busy or has been deleted")
+    d = pipeline.song_dir(song_id)
+    if (d / "analysis.json").exists():
+        try:
+            tmp = d / ".pending.json"
+            tmp.write_text(json.dumps(job))
+            tmp.replace(d / "pending.json")
+        except OSError:
+            db.update_song(song_id, status="ready", stage=None)
+            raise
+    pipeline.enqueue(song_id, job)
+
+
 @app.post("/api/songs/{song_id}/retry")
 def retry_song(song_id: str):
     s = db.get_song(song_id)
@@ -333,10 +349,10 @@ def retry_song(song_id: str):
     uploads = list(UPLOAD_DIR.glob(f"{song_id}.*"))
     if uploads:
         job = {"upload": str(uploads[0])}
-    if not job and not (pipeline.song_dir(song_id) / "source.wav").exists():
+    d = pipeline.song_dir(song_id)
+    if not job and not (d / "source.wav").exists() and not pipeline.can_renote(d):
         raise HTTPException(400, "Source file is gone; delete this song and add it again")
-    db.update_song(song_id, status="queued", stage="Waiting in queue", error=None)
-    pipeline.enqueue(song_id, job)
+    _queue_update(song_id, job)
     return db.get_song(song_id)
 
 
@@ -349,8 +365,7 @@ def _reanalyse(song_id):
     d = pipeline.song_dir(song_id)
     if not (d / "source.wav").exists() and not pipeline.can_renote(d):
         raise HTTPException(400, "The original audio is gone; delete this song and add it again")
-    db.update_song(song_id, status="queued", stage="Waiting in queue", error=None)
-    pipeline.enqueue(song_id, {"reanalyse": True})
+    _queue_update(song_id, {"reanalyse": True})
     return db.get_song(song_id)
 
 
@@ -414,8 +429,7 @@ def apply_split_setting():
     (about a minute a song). On: the songs are split again (a few minutes each)."""
     want, todo, _ = _split_status()
     for sid in todo:
-        db.update_song(sid, status="queued", stage="Waiting in queue", error=None)
-        pipeline.enqueue(sid, {"reanalyse": True} if want else {"unsplit": True})
+        _queue_update(sid, {"reanalyse": True} if want else {"unsplit": True})
     return {"queued": len(todo)}
 
 
@@ -424,13 +438,12 @@ def delete_song(song_id: str):
     s = db.get_song(song_id)
     if not s:
         raise HTTPException(404, "No such song")
-    if s["status"] == "processing":
+    if not db.delete_song(song_id):
         raise HTTPException(409, "It's being processed right now; try again when it finishes")
     freed = storage.song_usage(song_id)["total"]
     shutil.rmtree(pipeline.song_dir(song_id), ignore_errors=True)
     for f in UPLOAD_DIR.glob(f"{song_id}.*"):
         f.unlink(missing_ok=True)
-    db.delete_song(song_id)
     return {"ok": True, "freed": freed}
 
 
@@ -595,8 +608,7 @@ def refresh_note_sources(song_id: str):
     """Search the chart sources again (a minute or so; no audio work)."""
     _ready_song(song_id)
     _read_analysis(song_id)
-    db.update_song(song_id, status="queued", stage="Waiting in queue", error=None)
-    pipeline.enqueue(song_id, {"lookup_notes": True})
+    _queue_update(song_id, {"lookup_notes": True})
     return db.get_song(song_id)
 
 
@@ -607,8 +619,7 @@ def note_sources_all():
     for r in db.list_songs():
         d = pipeline.song_dir(r["id"])
         if r["status"] == "ready" and (d / "analysis.json").exists() and not (d / "note_sources.json").exists():
-            db.update_song(r["id"], status="queued", stage="Waiting in queue", error=None)
-            pipeline.enqueue(r["id"], {"lookup_notes": True})
+            _queue_update(r["id"], {"lookup_notes": True})
             done.append(r["id"])
     return {"queued": done}
 
@@ -641,9 +652,7 @@ def put_vocal_fixes(song_id: str, body: VocalFixesIn):
     if not changed:
         return db.get_song(song_id)
     job = {"fix_vocals": fixes, "ranges": [[f["t0"], f["t1"]] for f in changed]}
-    (d / "pending.json").write_text(json.dumps(job))
-    db.update_song(song_id, status="queued", stage="Waiting in queue", error=None)
-    pipeline.enqueue(song_id, job)
+    _queue_update(song_id, job)
     return db.get_song(song_id)
 
 
@@ -1049,7 +1058,7 @@ def me():
 
 
 def versioned(html: str) -> str:
-    for name in ("style.css", "mic-filter.js", "app.js", "editor.js", "lessons.js", "course.js", "overlay.js",
+    for name in ("style.css", "mic-filter.js", "song-seek.js", "app.js", "editor.js", "lessons.js", "course.js", "overlay.js",
                  "coach/coach.css", "coach/coach.js"):
         html = html.replace(f"/static/{name}\"", f"/static/{name}?v={VERSION}\"")
     return html.replace("</head>", f'<script>window.VL_VERSION="{VERSION}";</script>\n</head>', 1)

@@ -871,12 +871,13 @@ function setupSongLesson(lessonId, ui) {
   }
   return {
     async onResult(res, runP) {
-      const { from, to } = ui.sec();
+      // Playback can start at the playhead, and the controls can change mid-run.
+      const { from, to } = res.section;
       const len = to - from;
       const msg = $('#lbmsg');
       if (p.minFraction ? len < p.minFraction * ui.an.duration : (len < p.minSec || len > p.maxSec)) {
-        msg.textContent = p.minFraction ? `That section is ${Math.round(100 * len / ui.an.duration)}% of the song; set From/To to cover at least ${Math.round(p.minFraction * 100)}%.`
-          : `That section is ${Math.round(len)} s; this lesson wants ${p.minSec}–${p.maxSec} s.`;
+        msg.textContent = p.minFraction ? `That run covered ${Math.round(100 * len / ui.an.duration)}% of the song. Start earlier to cover at least ${Math.round(p.minFraction * 100)}%.`
+          : `That run covered ${Math.round(len)} s. This lesson needs ${p.minSec}–${p.maxSec} s.`;
         return;
       }
       if (!res.finished) { msg.textContent = 'Sing the section to the end for it to count.'; return; }

@@ -20,14 +20,19 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-import resource
 from pathlib import Path
 
 import numpy as np
 
-from . import db
+from . import accuracy, db
+
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
 
 log = logging.getLogger("pipeline")
 
@@ -91,39 +96,64 @@ def _worker():
     import torch
     torch.set_num_threads(THREADS)
     while True:
-        song_id, job, queued_at, key = _jobs.get()
-        started = time.monotonic()
-        cpu_started = time.process_time()
-        children_started = resource.getrusage(resource.RUSAGE_CHILDREN)
-        _perf.stage = None
-        _perf.started = started
-        outcome = "error"
-        log.info("perf song=%s queue_wait_s=%.3f pending=%d threads=%d separator=%s",
-                 song_id, started - queued_at, _jobs.qsize(), THREADS, SEPARATOR_ID)
+        _run_next()
+
+
+def _run_next():
+    song_id, job, queued_at, key = _jobs.get()
+    started = time.monotonic()
+    cpu_started = time.process_time()
+    children_started = resource.getrusage(resource.RUSAGE_CHILDREN) if resource else None
+    _perf.stage = None
+    _perf.started = started
+    outcome = "error"
+    result = None
+    log.info("perf song=%s queue_wait_s=%.3f pending=%d threads=%d separator=%s",
+             song_id, started - queued_at, _jobs.qsize(), THREADS, SEPARATOR_ID)
+    try:
+        if not db.claim_song(song_id):
+            outcome = "deleted"
+            return
+        analysis = process(song_id, job)
+        lo, hi = analysis.get("range") or (None, None)
+        result = dict(status="ready", error=None, note_low=lo, note_high=hi)
+        if analysis.get("duration") is not None:
+            result["duration"] = analysis["duration"]
+        outcome = "completed"
+    except Exception as e:  # noqa: BLE001 - surface any failure to the UI
+        log.exception("song %s failed", song_id)
+        s = db.get_song(song_id) or {}
+        if s.get("title") == "Fetching title…":
+            db.update_song(song_id, title=s.get("source") or "Untitled")
+        msg = str(e) if isinstance(e, PipelineError) else f"{type(e).__name__}: {e}"
+        d = song_dir(song_id)
         try:
-            process(song_id, job)
-            outcome = "completed"
-        except Exception as e:  # noqa: BLE001 - surface any failure to the UI
-            log.exception("song %s failed", song_id)
-            s = db.get_song(song_id) or {}
-            if s.get("title") == "Fetching title…":
-                db.update_song(song_id, title=s.get("source") or "Untitled")
-            msg = str(e) if isinstance(e, PipelineError) else f"{type(e).__name__}: {e}"
-            db.update_song(song_id, status="error", stage=None, error=msg[:2000])
+            (d / "pending.json").unlink(missing_ok=True)
+        except OSError:
+            log.warning("Could not clear pending work for %s", song_id, exc_info=True)
+        playable = all((d / name).is_file() for name in ("analysis.json", "vocals.mp3", "accompaniment.mp3"))
+        if playable:
+            msg = "Update failed. The previous version is still available. " + msg
+        result = dict(status="ready" if playable else "error", error=msg[:2000])
+    finally:
+        _finish_stage(song_id)
+        with _pending_lock:
+            _pending.discard(key)
+        # Allow another identical job as soon as the UI sees the final status.
+        try:
+            if result:
+                db.update_song(song_id, stage=None, **result)
         finally:
-            _finish_stage(song_id)
-            log.info("perf song=%s outcome=%s total_s=%.3f worker_peak_rss_mib=%.1f",
-                     song_id, outcome, time.monotonic() - started,
-                     resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+            _jobs.task_done()
+        log.info("perf song=%s outcome=%s total_s=%.3f process_cpu_s=%.3f",
+                 song_id, outcome, time.monotonic() - started, time.process_time() - cpu_started)
+        if resource:
             children = resource.getrusage(resource.RUSAGE_CHILDREN)
-            cpu_s = time.process_time() - cpu_started
             child_s = (children.ru_utime + children.ru_stime
                        - children_started.ru_utime - children_started.ru_stime)
-            log.info("perf song=%s process_cpu_s=%.3f reaped_child_cpu_s=%.3f",
-                     song_id, cpu_s, child_s)
-            with _pending_lock:
-                _pending.discard(key)
-            _jobs.task_done()
+            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            log.info("perf song=%s worker_peak_rss_mib=%.1f reaped_child_cpu_s=%.3f",
+                     song_id, rss / (1048576 if sys.platform == "darwin" else 1024), child_s)
 
 
 def _finish_stage(song_id):
@@ -142,19 +172,69 @@ def stage(song_id, text):
     db.update_song(song_id, status="processing", stage=text)
 
 
+def _copy_for_rebuild(src, dst):
+    # The source and original recording are immutable during re-analysis.
+    # Shifted copies are only read or unlinked. Avoid duplicating large files.
+    p = Path(src)
+    if p.name in ("source.wav", "original.mp3") or (p.match("*.*.mp3") and not p.name.startswith(".")):
+        try:
+            os.link(src, dst)
+            return dst
+        except OSError:
+            pass  # Some mounted volumes don't support hard links.
+    return shutil.copy2(src, dst)
+
+
+def recover_rebuild(song_id: str):
+    """Recover a restart between directory renames before looking for pending work."""
+    d = song_dir(song_id)
+    work = SONGS_DIR.parent / ".rebuild" / song_id
+    if not work.exists():
+        return
+    previous = work / "previous"
+    if previous.exists() and not d.exists():
+        previous.rename(d)
+    shutil.rmtree(work)
+
+
 def process(song_id: str, job: dict):
     d = song_dir(song_id)
+    recover_rebuild(song_id)
     d.mkdir(parents=True, exist_ok=True)
+    if (d / "analysis.json").exists():
+        # Keep the last playable version intact until audio, edits and metadata
+        # are all complete. A retry of an existing song must preserve edits too.
+        work = SONGS_DIR.parent / ".rebuild" / song_id
+        new, previous = work / "new", work / "previous"
+        try:
+            shutil.copytree(d, new, copy_function=_copy_for_rebuild)
+            analysis = _process(song_id, new, {**job, "reanalyse": True})
+            (new / "pending.json").unlink(missing_ok=True)
+            d.rename(previous)
+            new.rename(d)
+        finally:
+            recover_rebuild(song_id)
+        return analysis
+    return _process(song_id, d, job)
+
+
+def _process(song_id: str, d: Path, job: dict):
     src = d / "source.wav"
     if "fix_vocals" in job:
-        return refix(song_id, d, job["fix_vocals"], job.get("ranges") or [])
+        return _refix(song_id, d, job["fix_vocals"], job.get("ranges") or [])
     if job.get("lookup_notes"):
         return lookup_notes_job(song_id, d)
     split_wanted = split_backing_wanted()
-    if (job.get("unsplit") or (job.get("reanalyse") and not split_wanted and not needs_separating(d))) and is_split(d):
-        return unsplit(song_id, d)
-    if job.get("reanalyse") and can_renote(d, split_wanted) and not needs_separating(d):
-        return renote(song_id, d)
+    enhanced = bool(db.get_settings().get("highAccuracy"))
+    # High accuracy needs the stereo vocal before MP3 encoding. Reuse a guide
+    # only as a fallback if the original is no longer available.
+    if job.get("unsplit") and is_split(d):
+        return unsplit(song_id, d, enhanced)
+    if not enhanced or not src.exists():
+        if job.get("reanalyse") and not split_wanted and not needs_separating(d) and is_split(d):
+            return unsplit(song_id, d, enhanced)
+        if job.get("reanalyse") and can_renote(d, split_wanted) and not needs_separating(d):
+            return renote(song_id, d, enhanced)
 
     if not src.exists():
         if job.get("url"):
@@ -172,7 +252,8 @@ def process(song_id: str, job: dict):
     if duration > MAX_MINUTES * 60:
         raise PipelineError(f"This track is {_mins(duration)} long. Songs are limited to {MAX_MINUTES:g} min "
                             f"(raise MAX_SONG_MINUTES in the stack's .env to allow longer).")
-    db.update_song(song_id, duration=duration)
+    if not job.get("reanalyse"):
+        db.update_song(song_id, duration=duration)
 
     old = {}
     if job.get("reanalyse") and (d / "analysis.json").exists():
@@ -188,19 +269,30 @@ def process(song_id: str, job: dict):
 
     if cut_part(song_id, d, src, vocals, accomp, duration):   # songbook pick: keep just a verse and chorus
         duration = probe_duration(src)
-        db.update_song(song_id, duration=duration)
 
     guide, music, backing = vocals, accomp, None
     lead_split = False
-    if LEAD_SPLIT and KARAOKE_MODEL.exists() and split_wanted:
+    fixes = old.get("vocal_fixes") or []
+    # A saved fix is authoritative. Look up charts after applying it.
+    compare_charts = enhanced and not fixes
+    if enhanced:
+        stage(song_id, "Comparing vocal tracks phrase by phrase")
+        analysis, split = compare_vocals(d, vocals, accomp, split_wanted,
+                                         song_id=song_id if compare_charts else None,
+                                         duration=duration, choice=old.get("note_choice"))
+        if split:
+            guide, music, backing = split
+            lead_split = True
+    elif LEAD_SPLIT and KARAOKE_MODEL.exists() and split_wanted:
         stage(song_id, f"Separating the lead singer from backing vocals (~{max(1, round(duration / 60 * 0.5))} min)")
         guide, music, backing = split_lead(d, vocals, accomp)
         lead_split = True
     elif LEAD_SPLIT and split_wanted:
         log.warning("lead/backing split skipped: %s not found", KARAOKE_MODEL)
 
-    stage(song_id, "Finding the vocal melody")
-    analysis = analyse_vocals(guide)
+    if not enhanced:
+        stage(song_id, "Finding the vocal melody")
+        analysis = analyse_vocals(guide)
     analysis["duration"] = duration
     analysis["v"] = ANALYSIS_VERSION
     analysis["lead_split"] = lead_split
@@ -210,7 +302,6 @@ def process(song_id: str, job: dict):
     if old.get("key") and old["key"].get("detected") is False:
         analysis["key"] = old["key"]    # keep a key the user set by hand
     analysis["audio_rev"] = int(old.get("audio_rev", 0)) + 1
-    (d / "analysis.json").write_text(json.dumps(analysis, separators=(",", ":")))
 
     stage(song_id, "Encoding audio for the browser")
     for f in d.glob("*.*.mp3"):         # key/speed-shifted copies of the old audio
@@ -234,27 +325,25 @@ def process(song_id: str, job: dict):
         for f in (vocals, accomp, d / "lead.wav", d / "music.wav", d / "backing.wav", d / "band.wav"):
             f.unlink(missing_ok=True)
 
-    fixes = old.get("vocal_fixes") or []
     if fixes and backing is not None:
         # The new split makes the same lead/backing mix-ups the user already fixed by hand
         # (same model, same song), so put their fixes back and find the melody again.
         stage(song_id, "Putting your lead/backing vocal fixes back")
         apply_vocal_fixes(d, fixes)
-        fixed = analyse_vocals(d / "vocals.mp3", tuning=analysis["tuning"] / 100)
+        fixed = analyse_vocals(d / "vocals.mp3", tuning=analysis["tuning"] / 100, enhanced=enhanced)
         for k in ("contour", "notes", "range", "loud", "loud_hop", "note_model"):
             analysis[k] = fixed[k]
         analysis["vocal_fixes"] = fixes
     if "note_choice" in old:
         analysis["note_choice"] = old["note_choice"]
-    external_notes(song_id, d, analysis)
+    if not compare_charts:
+        external_notes(song_id, d, analysis)
     keep_edited_notes(old, analysis)
-    (d / "analysis.json").write_text(json.dumps(analysis, separators=(",", ":")))
 
     if "key" not in analysis:
         stage(song_id, "Working out the key")
         try:
             analysis["key"] = detect_key(d / "accompaniment.mp3", analysis["notes"])
-            (d / "analysis.json").write_text(json.dumps(analysis, separators=(",", ":")))
         except Exception:  # noqa: BLE001 - key is a nice-to-have; the song still works without it
             log.exception("key detection failed for %s", song_id)
 
@@ -271,8 +360,10 @@ def process(song_id: str, job: dict):
         except Exception as e:  # noqa: BLE001 - lyrics are optional; the song works without them
             log.info("no lyrics for %s: %s", song_id, e)
 
-    lo, hi = analysis.get("range") or (None, None)
-    db.update_song(song_id, status="ready", stage=None, error=None, note_low=lo, note_high=hi)
+    tmp = d / ".analysis.json"
+    tmp.write_text(json.dumps(analysis, separators=(",", ":")))
+    tmp.replace(d / "analysis.json")
+    return analysis
 
 
 # --------------------------------------------------------------------------
@@ -423,7 +514,7 @@ def is_split(d: Path) -> bool:
     return bool(an.get("backing")) and (d / "backing.mp3").exists() and (d / "band.mp3").exists()
 
 
-def unsplit(song_id: str, d: Path):
+def unsplit(song_id: str, d: Path, enhanced=False):
     """Put the backing vocals back into the guide vocal: guide = lead + backing (the same
     voices Demucs split from the music, in mono), music = the band alone. Quick: no
     separation, just a mix of the stems the song already has, then the melody found again.
@@ -446,7 +537,7 @@ def unsplit(song_id: str, d: Path):
     for f in d.glob("*.*.mp3"):
         f.unlink(missing_ok=True)
     stage(song_id, "Finding the vocal melody")
-    out = analyse_vocals(d / "vocals.mp3", tuning=(an.get("tuning") or 0) / 100)
+    out = analyse_vocals(d / "vocals.mp3", tuning=(an.get("tuning") or 0) / 100, enhanced=enhanced)
     out["duration"] = an.get("duration")
     if "key" in an:
         out["key"] = an["key"]
@@ -455,12 +546,17 @@ def unsplit(song_id: str, d: Path):
     out["backing"] = False
     out["pitch_model"] = PITCH_MODEL
     out["audio_rev"] = int(an.get("audio_rev", 0)) + 1
+    if "separator" in an:
+        out["separator"] = an["separator"]
+    if "note_choice" in an:
+        out["note_choice"] = an["note_choice"]
+    if enhanced:
+        external_notes(song_id, d, out)
     keep_edited_notes(an, out)
     tmp = d / ".analysis.json"
     tmp.write_text(json.dumps(out, separators=(",", ":")))
     tmp.replace(d / "analysis.json")
-    lo, hi = out.get("range") or (None, None)
-    db.update_song(song_id, status="ready", stage=None, error=None, note_low=lo, note_high=hi)
+    return out
 
 
 def can_renote(d: Path, split_wanted: bool | None = None) -> bool:
@@ -477,6 +573,8 @@ def can_renote(d: Path, split_wanted: bool | None = None) -> bool:
     if an.get("v", 1) < 2 or not (d / "accompaniment.mp3").is_file():
         return False
     if split_wanted:
+        if an.get("melody_sources") and (d / "source.wav").exists():
+            return False  # Switching back to standard separation must rebuild the guide.
         return bool(an.get("lead_split")) and is_split(d)
     # Opt in to analysing the existing lossy guide rather than separating again.
     return (os.environ.get("FAST_REANALYSE", "0") == "1"
@@ -495,11 +593,11 @@ def needs_separating(d: Path) -> bool:
     return an.get("separator", "htdemucs") != SEPARATOR_ID
 
 
-def renote(song_id: str, d: Path):
+def renote(song_id: str, d: Path, enhanced=False):
     old = json.loads((d / "analysis.json").read_text())
     stage(song_id, "Finding the vocal melody")
     log.info("perf song=%s reusing existing vocal guide", song_id)
-    analysis = analyse_vocals(d / "vocals.mp3")
+    analysis = analyse_vocals(d / "vocals.mp3", enhanced=enhanced)
     for k in ("duration", "lead_split", "backing", "key", "vocal_fixes", "audio_rev", "separator"):
         if k in old:
             analysis[k] = old[k]
@@ -510,8 +608,7 @@ def renote(song_id: str, d: Path):
     external_notes(song_id, d, analysis)
     keep_edited_notes(old, analysis)
     (d / "analysis.json").write_text(json.dumps(analysis, separators=(",", ":")))
-    lo, hi = analysis.get("range") or (None, None)
-    db.update_song(song_id, status="ready", stage=None, error=None, note_low=lo, note_high=hi)
+    return analysis
 
 
 # --------------------------------------------------------------------------
@@ -584,6 +681,13 @@ def apply_note_choice(analysis: dict, found: dict, choice: str | None = None) ->
         analysis["note_source"] = {k: pick.get(k) for k in ("source", "id", "title", "by", "url", "metrics", "offset",
                                                             "scale", "shift", "same_video")}
         analysis["note_source"]["mode"] = mode
+        if analysis.get("high_accuracy"):
+            line = pitch_line(analysis)
+            for note in analysis["notes"]:
+                a, b = (round(note[k] / HOP_S) for k in ("t0", "t1"))
+                segment = line[a:b]
+                if len(segment) and (np.abs(segment - note["midi"]) <= 0.75).mean() < 0.4:
+                    note.setdefault("review", "chart")
     analysis["range"] = note_range(analysis["notes"])
     return pick
 
@@ -607,6 +711,7 @@ def external_notes(song_id: str, d: Path, analysis: dict):
     pick = apply_note_choice(analysis, found, analysis.get("note_choice"))
     if pick:
         log.info("%s: notes from %s %s (%s)", song_id, pick["source"], pick["title"], pick["verdict"])
+    return pick
 
 
 def lookup_notes_job(song_id: str, d: Path):
@@ -624,8 +729,7 @@ def lookup_notes_job(song_id: str, d: Path):
         an["notes"] = hand
         an["range"] = note_range(hand)
     p.write_text(json.dumps(an, separators=(",", ":")))
-    lo, hi = an.get("range") or (None, None)
-    db.update_song(song_id, status="ready", stage=None, error=None, note_low=lo, note_high=hi)
+    return an
 
 
 # --------------------------------------------------------------------------
@@ -746,20 +850,10 @@ def merge_notes(old: list[dict], new: list[dict], ranges: list) -> list[dict]:
             if n["t1"] - n["t0"] < 0.05:
                 continue
         out.append(n)
-    return [{"t0": round(n["t0"], 3), "t1": round(n["t1"], 3), "midi": n["midi"]} for n in out]
-
-
-def refix(song_id: str, d: Path, fixes: list[dict], ranges: list):
-    """Apply the lead/backing fixes, then find the melody again where they changed things."""
-    pending = d / "pending.json"
-    try:
-        _refix(song_id, d, fixes, ranges)
-    except Exception as e:  # noqa: BLE001 - the song still works as it was; say what went wrong
-        log.exception("vocal fix failed for %s", song_id)
-        msg = str(e) if isinstance(e, PipelineError) else f"{type(e).__name__}: {e}"
-        db.update_song(song_id, status="ready", stage=None, error=f"Fixing the vocals didn't work: {msg}"[:2000])
-    finally:
-        pending.unlink(missing_ok=True)
+    for n in out:
+        del n["f"]
+        n["t0"], n["t1"] = round(n["t0"], 3), round(n["t1"], 3)
+    return out
 
 
 def _refix(song_id: str, d: Path, fixes: list[dict], ranges: list):
@@ -770,7 +864,8 @@ def _refix(song_id: str, d: Path, fixes: list[dict], ranges: list):
     an["audio_rev"] = int(an.get("audio_rev", 0)) + 1
     if ranges:
         stage(song_id, "Finding the vocal melody again")
-        new = analyse_vocals(d / "vocals.mp3", tuning=(an.get("tuning") or 0) / 100)
+        new = analyse_vocals(d / "vocals.mp3", tuning=(an.get("tuning") or 0) / 100,
+                             enhanced=an.get("high_accuracy", False))
         for k in ("contour", "loud", "loud_hop"):
             an[k] = new[k]
         if an.get("notes_detected") is not None:
@@ -783,8 +878,7 @@ def _refix(song_id: str, d: Path, fixes: list[dict], ranges: list):
     tmp = d / ".analysis.json"
     tmp.write_text(json.dumps(an, separators=(",", ":")))
     tmp.replace(d / "analysis.json")
-    lo, hi = an.get("range") or (None, None)
-    db.update_song(song_id, status="ready", stage=None, error=None, note_low=lo, note_high=hi)
+    return an
 
 
 def levels(d: Path) -> dict:
@@ -952,6 +1046,7 @@ def separate(src: Path, d: Path):
     except subprocess.TimeoutExpired as exc:
         for name in ("vocals.wav", "no_vocals.wav"):
             (d / name).unlink(missing_ok=True)
+        shutil.rmtree(d / ("sep" if SEPARATOR == "demucs" else "roformer"), ignore_errors=True)
         raise PipelineError("Vocal separation timed out; retry or increase SEPARATION_TIMEOUT_SECONDS") from exc
 
 
@@ -1016,7 +1111,58 @@ def split_lead(d: Path, vocals: Path, accomp: Path) -> tuple[Path, Path, tuple[P
 # analyse
 # --------------------------------------------------------------------------
 
-def analyse_vocals(vocals: Path, tuning: float | None = None) -> dict:
+def compare_vocals(d: Path, vocals: Path, accomp: Path, split_wanted: bool, *,
+                   song_id=None, duration=None, choice=None):
+    """Compare candidates before encoding. Only change playback if split was requested."""
+    import soundfile as sf
+    from .mdx import MDX
+
+    with tempfile.TemporaryDirectory(dir=d) as temp:
+        tmp = Path(temp)
+        paths = {"mix": vocals}
+        if LEAD_SPLIT and KARAOKE_MODEL.is_file():
+            audio, sr = sf.read(vocals, dtype="float32", always_2d=True)
+            if sr != 44100 or audio.shape[1] != 2:
+                raise PipelineError("Expected a stereo vocal stem at 44100 Hz")
+            parts = MDX(KARAOKE_MODEL.as_posix(), threads=THREADS).split(audio.T)
+            for name, samples in zip(("lead", "backing"), parts):
+                paths[name] = tmp / (name + ".wav")
+                sf.write(paths[name], samples.T, sr, subtype="FLOAT")
+            del samples, audio, parts
+        if accuracy.centre_vocal(vocals, tmp / "centre.wav"):
+            paths["centre"] = tmp / "centre.wav"
+        tracks = {}
+        for name, path in paths.items():
+            tuning = tracks["mix"]["tuning"] / 100 if tracks else None
+            tracks[name] = analyse_vocals(path, tuning, enhanced=True, evidence=True)
+        contour, notes, spans = accuracy.select(tracks)
+        result = dict(tracks["mix"], contour=contour, notes=notes, range=note_range(notes))
+        if song_id:
+            result["duration"] = duration
+            if choice is not None:
+                result["note_choice"] = choice
+            pick = external_notes(song_id, d, result)
+            # Only charts that passed alignment may influence the vocal source.
+            # An explicit weak chart can still be displayed at the user's request.
+            if pick and pick["verdict"] in ("use", "merge"):
+                contour, notes, spans = accuracy.select(tracks, pick["notes"])
+                result.update(contour=contour, notes_detected=notes)
+                apply_note_choice(result, {"candidates": [pick]}, choice)
+        db_curve = result.pop("_db").copy()
+        result.pop("_confidence")
+        for span in spans:
+            if span["source"] != "mix":
+                a, b = (round(span[k] / HOP_S) for k in ("t0", "t1"))
+                db_curve[a:b] = tracks[span["source"]]["_db"][a:b]
+        result.update(melody_sources=spans,
+                      loud=loudness_curve(db_curve, np.isfinite(np.asarray(contour, dtype=float))))
+        split = None
+        if split_wanted and "lead" in paths:
+            split = accuracy.render_split(paths, spans, accomp, d)
+        return result, split
+
+
+def analyse_vocals(vocals: Path, tuning: float | None = None, *, enhanced=False, evidence=False) -> dict:
     """tuning: semitones off A440 to use instead of measuring it (re-analysing part of a song)."""
     import librosa
 
@@ -1028,6 +1174,10 @@ def analyse_vocals(vocals: Path, tuning: float | None = None) -> dict:
     rms = librosa.feature.rms(y=audio, frame_length=1024, hop_length=hop, center=True)[0]
     rms_db = 20 * np.log10(rms + 1e-9)
     gate = rms_db > (np.percentile(rms_db, 95) - 30)
+    if enhanced:
+        audio = accuracy.level_for_detection(audio, sr, rms_db)
+        if PITCH_MODEL != "swiftf0":
+            gate = rms_db > np.percentile(rms_db, 95) - 42
 
     if PITCH_MODEL == "swiftf0":
         f0, per = _swiftf0(audio, sr, len(gate))
@@ -1038,10 +1188,14 @@ def analyse_vocals(vocals: Path, tuning: float | None = None) -> dict:
 
     n = min(len(f0), len(gate))
     f0, per, gate = f0[:n], per[:n], gate[:n]
+    if enhanced:
+        gate = accuracy.adaptive_gate(rms_db[:n], per, threshold)
     voiced = (per > threshold) & gate & (f0 > 0)
     midi = np.full(n, np.nan)
     midi[voiced] = 69 + 12 * np.log2(f0[voiced] / 440.0)
     midi = _median_nan(midi, 5)
+    if enhanced:
+        fixed = accuracy.fix_octaves(midi, per)
 
     # Recordings aren't always tuned to A440. Measure the offset and snap notes to the song's own tuning.
     v = midi[~np.isnan(midi)]
@@ -1051,7 +1205,7 @@ def analyse_vocals(vocals: Path, tuning: float | None = None) -> dict:
     notes = None
     if NOTE_MODEL in ("game", "game_checked") and (GAME_MODEL / "encoder.onnx").exists():
         try:
-            notes = game_notes(vocals, gate, rms_db, tuning)
+            notes = game_notes(vocals, gate, rms_db, tuning, enhanced)
             note_model = "game"
             if NOTE_MODEL == "game_checked":
                 notes = check_notes(notes, midi - tuning)
@@ -1061,7 +1215,14 @@ def analyse_vocals(vocals: Path, tuning: float | None = None) -> dict:
     elif NOTE_MODEL in ("game", "game_checked"):
         log.warning("GAME model not found at %s; using notes from the pitch line", GAME_MODEL)
     fallback = segment_notes(midi - tuning)
-    if notes is not None:
+    if enhanced and notes is not None:
+        def verify_short(a, b, target):
+            clip = audio[a * hop:b * hop]
+            return accuracy.confirms_pitch(clip, target + tuning, sr)
+
+        notes = accuracy.complete_notes(notes, fallback, midi - tuning, per, fixed,
+                                        verify_short=verify_short)
+    elif notes is not None:
         # GAME very occasionally hears nothing in a quiet or breathy vocal the pitch tracker
         # follows fine (1 of 42 test clips); then the pitch-line notes are the better bet.
         dur = lambda ns: sum(n["t1"] - n["t0"] for n in ns)  # noqa: E731
@@ -1070,11 +1231,20 @@ def analyse_vocals(vocals: Path, tuning: float | None = None) -> dict:
             notes, note_model = None, "contour"
     if notes is None:
         notes = fallback
+        if enhanced:
+            notes = accuracy.complete_notes(notes, [], midi - tuning, per, fixed)
+    if enhanced:
+        notes = list(accuracy.refine_boundaries(notes, midi - tuning, rms_db[:n]))
     contour = [None if np.isnan(v) else round(float(v), 2) for v in midi]
     rng = note_range(notes)
     # notes are in the song's tuning: the true pitch of a note is midi + tuning/100
-    return {"hop": HOP_S, "contour": contour, "notes": notes, "range": rng, "tuning": round(tuning * 100, 1),
-            "loud": loudness_curve(rms_db, gate), "loud_hop": LOUD_HOP_S, "note_model": note_model}
+    result = {"hop": HOP_S, "contour": contour, "notes": notes, "range": rng, "tuning": round(tuning * 100, 1),
+              "loud": loudness_curve(rms_db[:n], gate), "loud_hop": LOUD_HOP_S, "note_model": note_model}
+    if enhanced:
+        result["high_accuracy"] = True
+    if evidence:
+        result.update(_confidence=per, _db=rms_db[:n])
+    return result
 
 
 def note_range(notes: list[dict]):
@@ -1121,7 +1291,7 @@ def loudness_for_file(p: Path) -> list[int]:
 _game = None
 
 
-def game_notes(vocals: Path, gate: np.ndarray, rms_db: np.ndarray, tuning: float) -> list[dict]:
+def game_notes(vocals: Path, gate: np.ndarray, rms_db: np.ndarray, tuning: float, enhanced=False) -> list[dict]:
     """Notes from GAME (MIT, github.com/openvpi/GAME): one note per sung syllable, found by a
     model trained on singing rather than by thresholds on the pitch line."""
     global _game
@@ -1131,6 +1301,8 @@ def game_notes(vocals: Path, gate: np.ndarray, rms_db: np.ndarray, tuning: float
     if _game is None:
         _game = Game(GAME_MODEL, threads=THREADS)
     wav, _ = librosa.load(str(vocals), sr=_game.sr, mono=True)
+    if enhanced:
+        wav = accuracy.level_for_detection(wav, _game.sr, rms_db)
     peak = float(np.abs(wav).max()) or 1.0
     wav = (wav * (0.9 / peak)).astype(np.float32)   # separated vocals can be quiet; GAME was trained on normal levels
     phrases = phrases_from_gate(gate, HOP_S, _game.sr, rms_db)

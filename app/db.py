@@ -53,6 +53,7 @@ DEFAULT_SETTINGS = {
     "refSound": "voice",     # reference notes in lessons and warm-ups: "voice" (sung) or "tone"
     "voiceType": "auto",     # "auto" (from your range), "low" or "high"
     "splitBacking": False,   # new songs: split backing vocals from the lead (off = guide vocal has every voice)
+    "highAccuracy": False,   # compare vocal tracks phrase by phrase
     "coachInline": True,     # AI coach reply under lesson and song results (needs a coach key on the server)
 }
 
@@ -106,8 +107,23 @@ def list_songs():
     return q("SELECT * FROM songs ORDER BY created DESC")
 
 
+def claim_song(song_id):
+    """Race deletion in one SQLite statement, before touching the song directory."""
+    with _lock, _conn:
+        return _conn.execute("UPDATE songs SET status='processing' WHERE id=?", (song_id,)).rowcount == 1
+
+
+def queue_song(song_id):
+    with _lock, _conn:
+        return _conn.execute(
+            "UPDATE songs SET status='queued', stage='Waiting in queue', error=NULL "
+            "WHERE id=? AND status IN ('ready', 'error')", (song_id,)
+        ).rowcount == 1
+
+
 def delete_song(song_id):
-    execute("DELETE FROM songs WHERE id=?", (song_id,))
+    with _lock, _conn:
+        return _conn.execute("DELETE FROM songs WHERE id=? AND status!='processing'", (song_id,)).rowcount == 1
 
 
 # runs --------------------------------------------------------------------

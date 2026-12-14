@@ -26,7 +26,7 @@
     view.innerHTML = `
       <div class="row"><h1 class="grow">Fix: <span id="edTitle">${esc(song.title)}</span></h1>
         <span class="dim small" id="edSave"></span>
-        <a class="btn" href="#/song/${id}">Done</a></div>
+        <a class="btn" id="edDone" href="#/song/${id}">Done</a></div>
       <details class="card how small" id="edHelp">
         <summary><b>How to fix things</b></summary>
         <ul>
@@ -40,6 +40,10 @@
         </ul>
       </details>
       <div id="edBusy"></div>
+      <div class="row small" id="edReview" hidden>
+        <span class="grow" style="color:var(--amber)" id="edReviewCount"></span>
+        <button id="edNextReview">Next uncertain note</button>
+      </div>
       <div class="controls ed-bar">
         <button class="primary" id="edPlay">Play</button>
         <label><input type="checkbox" id="mLead" checked> Lead vocal</label>
@@ -72,14 +76,23 @@
 
     // ------------------------------------------------------------ state
     let notes = [], auto = [], fixes = [], tune = 0, rev = 0, lyr = [], levels = null;
-    let sel = new Set(), range = null, pos = 0, busy = false;
+    let sel = new Set(), range = null, pos = 0, busy = false, closed = false;
     const undo = [], redo = [];
     const v = { t0: 0, pps: 0, lo: 48, rows: 18 };
+    const reasons = { recovered: 'Filled a gap using the pitch line', octave: 'Corrected a short octave jump',
+      repeat: 'Repeated pitch separated by a quiet gap',
+      weak: 'Limited pitch evidence', backing: 'Melody found in the backing track',
+      conflict: 'The vocal tracks disagree', chart: 'The chart and pitch line disagree' };
+    const review = new Map();
+    const noteKey = n => [n.t0.toFixed(3), n.t1.toFixed(3), n.midi].join('/');
+    const reason = n => reasons[review.get(noteKey(n))];
 
     function load(a) {
       an = a;
       notes = (a.notes || []).map(n => ({ t0: n.t0, t1: n.t1, midi: n.midi }));
       auto = (a.notes_auto || a.notes || []).map(n => ({ ...n }));
+      review.clear();
+      for (const n of auto) if (n.review) review.set(noteKey(n), n.review);
       fixes = (a.vocal_fixes || []).map(f => ({ ...f }));
       tune = (a.tuning || 0) / 100; rev = a.audio_rev || 0;
       sel = new Set(); undo.length = 0; redo.length = 0;
@@ -183,19 +196,29 @@
 
     // ------------------------------------------------------------ saving
     let saveTimer = 0, dirty = false, saving = null;
-    const saveMsg = t => { $('#edSave') && ($('#edSave').textContent = t); };
+    const saveMsg = t => { if (!closed && $('#edSave')) $('#edSave').textContent = t; };
     function scheduleSave() { dirty = true; saveMsg('Unsaved…'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 1000); }
     async function save() {
       clearTimeout(saveTimer);
-      if (!dirty) return saving;
+      // Only one PUT at a time. A later edit must win even on a slow connection.
+      if (saving) return (await saving) && save();
+      if (!dirty) return true;
       dirty = false; saveMsg('Saving…');
       const body = { notes: notes.map(n => ({ t0: n.t0, t1: n.t1, midi: n.midi })) };
       saving = api(`/api/songs/${id}/notes`, { method: 'PUT', json: body })
-        .then(() => { if (!dirty) saveMsg('Saved'); an.notes_edited = true; })
-        .catch(e => { dirty = true; saveMsg('Not saved'); toast('Couldn’t save the notes: ' + e.message, 6000); });
+        .then(() => { if (!dirty) saveMsg('Saved'); an.notes_edited = true; return true; })
+        .catch(e => { dirty = true; saveMsg('Not saved'); toast('Couldn’t save the notes: ' + e.message, 6000); return false; })
+        .finally(() => { saving = null; });
       return saving;
     }
-    function flushOnLeave() {
+    $('#edDone').onclick = async e => {
+      if (!dirty && !saving) return;
+      e.preventDefault();
+      const link = e.currentTarget;
+      if (await save() && !dirty && link.isConnected) location.hash = link.hash;
+    };
+    async function flushOnLeave() {
+      if (saving) await saving;
       if (!dirty) return;
       clearTimeout(saveTimer);
       try {
@@ -322,8 +345,10 @@
       for (const n of notes) {
         if (n.t1 < ta || n.t0 > tb) continue;
         const x0 = X(n.t0), x1 = X(n.t1), y = Y(n.midi + tune), on = sel.has(n);
-        g.fillStyle = on ? '#9db9ff' : 'rgba(122,135,175,0.75)';
+        const uncertain = reason(n);
+        g.fillStyle = on ? '#9db9ff' : uncertain ? '#9b5b14' : 'rgba(122,135,175,0.75)';
         roundRect(g, x0, y - rh * 0.4, Math.max(3, x1 - x0 - 1), rh * 0.8, Math.min(5, rh * 0.3));
+        if (uncertain) { g.strokeStyle = '#ffbe57'; g.lineWidth = 2; g.stroke(); }
         if (on) {
           g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
           g.fillStyle = '#fff';
@@ -537,8 +562,22 @@
 
     // ------------------------------------------------------------ side panel
     const panel = $('#edPanel');
+    $('#edNextReview').onclick = () => {
+      if (busy) return;
+      const pending = notes.filter(reason);
+      const n = pending.find(x => x.t0 > pos + 0.001) || pending[0];
+      if (!n) return;
+      stop(); range = null; pos = n.t0; sel = new Set([n]);
+      v.t0 = Math.max(0, pos - (W - GUT) / v.pps / 3);
+      v.lo = Math.round(n.midi - v.rows / 2);
+      renderPanel();
+    };
     function renderPanel() {
       const list = selected();
+      const count = notes.filter(reason).length;
+      $('#edReview').hidden = !count;
+      $('#edNextReview').disabled = busy;
+      $('#edReviewCount').textContent = `${count} uncertain note${count === 1 ? '' : 's'} in amber. Listen before changing them.`;
       let html = '';
       if (list.length) {
         const one = list.length === 1 ? list[0] : null;
@@ -568,6 +607,7 @@
         html += `<p class="dim small">Tap a note to change it, double-tap to add one, or drag along the time strip at the top to pick a stretch.
           ${notes.length ? `${notes.length} notes.` : ''} ${an?.notes_edited ? '<button data-a="resetAll" class="danger">Reset all notes to the detected ones</button>' : ''}</p>`;
       }
+      if (list.length === 1 && reason(list[0])) html = `<p class="small" style="color:var(--amber)">${reason(list[0])}</p>` + html;
       panel.innerHTML = html;
       panel.querySelectorAll('button').forEach(b => { b.disabled = busy; });
     }
@@ -638,11 +678,13 @@
       };
     }
     async function sendFixes(next) {
+      if (busy) return;
       stop();
+      setBusy(true, 'Saving notes…');
       try {
-        await save();
+        if (!await save()) return setBusy(false);
         await api(`/api/songs/${id}/vocal-fixes`, { method: 'PUT', json: { fixes: next.map(f => ({ t0: f.t0, t1: f.t1, mode: f.mode })) } });
-      } catch (e) { return toast(e.message, 6000); }
+      } catch (e) { setBusy(false); return toast(e.message, 6000); }
       range = null; waitForSong();
     }
     function renderFixes() {
@@ -660,24 +702,31 @@
           range = { a: f.t0, b: f.t1 }; pos = f.t0;
           v.pps = clamp((W - GUT) * 0.7 / Math.max(0.5, f.t1 - f.t0), 4, 300); v.t0 = f.t0 - (W - GUT) * 0.15 / v.pps;
           centreOn(f.t0, f.t1); renderPanel();
-        } else if (b.dataset.undo && confirm('Remove this fix?')) sendFixes(fixes.filter((_, i) => i !== +b.dataset.undo));
+        } else if (b.dataset.undo && confirm('Remove this fix?')) return sendFixes(fixes.filter((_, i) => i !== +b.dataset.undo));
       };
     }
 
     // ------------------------------------------------------------ waiting on the server
     let pollTimer = 0;
     function setBusy(on, msg = '') {
+      if (closed) return;
       busy = on;
       $('#edBusy').innerHTML = on ? `<div class="card nudge row"><span class="grow">${esc(msg)}</span></div>` : '';
       undoButtons(); renderPanel(); renderFixes();
     }
     async function waitForSong() {
+      if (closed) return;
       setBusy(true, 'Rebuilding the vocals and finding the melody again… usually about a minute. You can leave this page; it carries on.');
       const tick = async () => {
         let st;
-        try { st = await api(`/api/songs/${id}`); } catch { pollTimer = setTimeout(tick, 4000); return; }
+        try { st = await api(`/api/songs/${id}`); } catch { if (!closed) pollTimer = setTimeout(tick, 4000); return; }
+        if (closed) return;
         if (st.status === 'ready') {
-          try { load(await api(`/api/songs/${id}/analysis`)); } catch (e) { toast(e.message); }
+          try {
+            const updated = await api(`/api/songs/${id}/analysis`);
+            if (!closed) load(updated);
+          } catch (e) { toast(e.message); }
+          if (closed) return;
           setBusy(false);
           if (!raf) { initView(); raf = requestAnimationFrame(draw); }
           if (st.error) toast(st.error, 8000); else toast('Done. Have a listen.');
@@ -693,6 +742,7 @@
     }
 
     cleanup = () => {
+      closed = true;
       flushOnLeave(); stop(); cancelAnimationFrame(raf); clearTimeout(pollTimer); clearTimeout(saveTimer);
       window.removeEventListener('resize', resize); window.removeEventListener('keydown', onKey);
     };

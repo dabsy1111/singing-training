@@ -11,7 +11,7 @@ A self-hosted singing trainer modelled on vocalify.me, with one big addition: pa
 - **Mic input.** Settings → Microphone on this device picks the mic per phone or computer (on a desktop, choose the desk mic rather than the webcam; it falls back to the default if it's unplugged and switches back when it returns). **Test mic** shows your level against the room's noise, which interface input it's hearing, the note it hears, and a tip (too quiet, noisy room, clipping). Before the pitch tracker, the input is cleaned up: the louder of an audio interface's two inputs is used (so a mic on input 2 works), a 55 Hz high-pass removes DC offset, desk thumps and 50 Hz hum, and a 3.5 kHz low-pass removes breath hiss. Low notes from mics that lose the bass (AirPods in call mode, small desk mics) are checked for the classic octave-too-high error. The mic button turns orange and says **Too loud** while the input clips.
 - **Backing vocals: split or not** (Settings → New songs). Off by default: songs are split into vocals and music only, and the guide vocal is every voice. On: Karaoke 2 also pulls the backing vocals onto their own slider. "Redo them" brings existing songs into line (putting the backing back takes about a minute a song; splitting again needs the original audio).
 - **Editor for the computer's mistakes** (song page → "Fix them in the editor"). Wrong notes: tap one and drag it up, down or sideways, drag its ends, split, join, delete, double-tap to add, snap a note or a whole stretch to the pitch line, or move a stretch an octave. Lead/backing mix-ups: drag along the time strip to pick a stretch and say what it really is (lead and backing swapped, all lead, or all backing). A lane under the notes shows the lead singer and the backing vocals on one scale, so a swapped stretch stands out. The server rebuilds the guide vocal, backing vocals and music from the untouched split and finds the melody again in that stretch (about a minute). Note edits save as you go with undo; fixes can be removed one by one; "Reset all notes" goes back to the detected notes. Re-analysing a song later keeps both.
-- **Practice controls.** Pick a section (or set it from the playhead), loop it, mix the accompaniment and guide vocal, and drag the track to move around.
+- **Practice controls.** While stopped, drag the timeline, enter a **Start at** time like `1:25` or `85`, or use **Jump to…** to pick a vocal entry or timed lyric. Press **Sing** to begin. Open **Section** to choose an end time and **Save section** to name the passage. Saved sections appear in **Jump to…** for that song on this browser. Turn on **Loop** to repeat the passage.
 - **Sing it your way.** Each song has a part picker and key controls, remembered per song:
   - **Part:** the melody, or a harmony line a third above, or a third, fifth or sixth below. Harmonies follow the song's key (detected automatically; you can correct it), so they stay in key.
   - **Sing it:** move your notes an octave or two. It picks the best fit for your range; the music stays put, so you sing in octaves with the singer.
@@ -143,11 +143,41 @@ For a 4-minute song on the i5-9500T, expect about 1–2 minutes for separation, 
 - If a song sits an octave away from your voice, tick "Any octave counts".
 - Songs with lots of backing vocals or heavy effects give messier melodies. Clear lead vocals work best.
 
+## High-accuracy melody detection
+
+Turn on **Settings → New songs → High-accuracy melody detection** to try this on new imports. To update an existing song, open its menu and choose **Re-analyse**. Standard detection is still the default. High accuracy takes more CPU time and temporary disk space, and uses the original audio when available even if `FAST_REANALYSE=1`. With only a saved guide, it can still check quiet notes and pitch jumps.
+
+The worker compares the combined vocals, the lead and backing tracks when Karaoke 2 is enabled, and a centre-focused track when stereo information is available. It weighs pitch confidence, note coverage, relative volume and any chart that passes alignment. Across short pauses it favours staying on the same track. It checks quiet passages and brief octave errors, splits repeated notes at clear silences, and uses a second pitch detector (YIN) to verify short notes recovered in gaps. A loud harmony or a singer panned to one side can still fool it.
+
+**Split backing vocals from the lead** controls playback separately. With it off, the guide contains all voices. With it on, the guide follows the selected voice with short crossfades, and the remaining voices go to the backing slider. Changes of source can be audible.
+
+In **Fix them in the editor**, use **Next uncertain note** to jump to an amber note. The panel explains why the app flagged it. Listen before moving or deleting it. Amber marks are suggestions and carry no scoring penalty.
+
 ## Backups
 
 Everything you'd want to keep lives in `data/`: the database (`vocal-lab.db`), processed songs, and recorded takes. Back up that folder.
 
 ## Changing the code
+
+Run the regression tests from the project root with Python 3.11 or newer, NumPy and Node.js 22 or newer. The tests use temporary song files and simulated browser controls. They run without Docker, a microphone or the audio models.
+
+```sh
+python -m unittest discover -s tests -v
+node --test tests/practice.test.js
+```
+
+For a repeatable offline audio comparison, run `python -m tools.benchmark_melody` from the project root with the app's models and dependencies. Add `--separators vocals roformer demucs` to compare both separators against the same generated accompaniment. Use `--upper-lead` for a different melody with the higher singer on lead and different stereo positions. The script checks pitch at each note's centre, measures complete notes within 50 ms of their expected start and 100 ms of their end, counts false starts and compares the guide against the known lead. See [the results and limitations](tests/melody-results.md).
+
+To run the comparison in the published image from a Linux shell, mount the local code and benchmark read-only.
+
+```sh
+docker run --rm --network none -e PROCESS_THREADS=4 \
+  -v "$PWD/app:/srv/app:ro" -v "$PWD/tools:/srv/tools:ro" \
+  --entrypoint python ghcr.io/dabsy1111/singing-training:latest \
+  -B -m tools.benchmark_melody --separators vocals roformer demucs
+```
+
+When updating an existing song, the worker builds a replacement under `data/.rebuild/` and keeps the current song until processing finishes. Allow space for the new audio and temporary WAV files. Keep `data/songs/` and `data/.rebuild/` on the same filesystem so the worker can rename the folders. The default Compose volume does this.
 
 Push to `main` and the **Build image** workflow publishes a new image within about 10 minutes; then press Update in Dockge. Edits to the README, `compose.yaml` or the scripts don't trigger a build. To build on the server instead (for testing), use `docker compose -f compose.yaml -f compose.build.yaml up -d --build`.
 
@@ -156,6 +186,7 @@ Push to `main` and the **Build image** workflow publishes a new image within abo
 ```
 app/main.py           API: songs, runs, settings, stats, media
 app/pipeline.py       yt-dlp → Demucs → lead/backing split → SwiftF0 → notes, one song at a time in a background thread
+app/accuracy.py       quiet passages, pitch repair, phrase selection and vocal mixing
 app/mdx.py            runs MDX-Net ONNX models (the Karaoke 2 lead/backing split)
 app/db.py             SQLite
 app/auth.py           password sign-in (VL_PASSWORD), session cookie

@@ -767,6 +767,7 @@ class Practice {
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
     const now = this.now(), px = W * 0.3;
+    this.opts.onPosition?.(now);
     const t0 = now - px / pps, t1 = now + (W - px) / pps;
     const [lo, hi] = this.viewRange(now, t1);
     const LH = showLoudness() ? clamp(Math.round(H * 0.17), 30, 64) : 0;   // loudness band at the bottom
@@ -1552,7 +1553,7 @@ function modal(html) {
   return wrap;
 }
 
-function setupLyrics(id, P, song) {
+function setupLyrics(id, P, song, seek) {
   const body = $('#lyrBody');
   let L = null, groq = false, guess = { artist: '', track: '' };
   let cur = -1, userScrollUntil = 0, raf = 0, saveTimer = 0;
@@ -1565,6 +1566,7 @@ function setupLyrics(id, P, song) {
     return src + (L.edited ? ' · edited' : '') + (L.synced ? '' : ' · not timed, scroll by hand');
   };
   function render() {
+    seek.lyrics(L);
     $('#lyrSrc').textContent = describe();
     $('#lyrTime').hidden = !(L && L.synced);
     $('#lyrOff').textContent = L && L.synced ? `${L.offset > 0 ? '+' : ''}${(L.offset || 0).toFixed(1)}s` : '';
@@ -1607,7 +1609,9 @@ function setupLyrics(id, P, song) {
     const p = e.target.closest('p[data-i]');
     if (p && syncing) { syncLine = +p.dataset.i; drawSync(); return; }
     if (!p || !L?.synced || P.playing) return;
-    P.pos = Math.max(0, L.lines[+p.dataset.i].t0 + (L.offset || 0) - 1);   // jump a second before the line
+    const line = L.lines[+p.dataset.i];
+    if (!Number.isFinite(line.t0)) return;
+    seek.jump(Math.max(0, line.t0 + (L.offset || 0) - 1));
     userScrollUntil = 0; cur = -2;
   });
   const nudge = d => {
@@ -1786,17 +1790,25 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
       <div class="lyr-sync" id="lyrSyncBar" hidden></div>
       <div class="lyr-body" id="lyrBody"></div>
     </div>
-    <div class="controls">
+    <div class="song-timeline">
+      <span id="songClock">${fmtTime(firstIn)}</span>
+      <input id="songSeek" type="range" min="0" max="${Math.floor(an.duration)}" step="1" value="${firstIn}" aria-label="Choose where to start singing">
+      <span>${fmtTime(an.duration)}</span>
+    </div>
+    <div class="controls song-transport">
       <button class="primary" id="play" disabled>${ico('play')}Sing</button>
       <button class="ico" id="restart" title="Back to section start" aria-label="Back to section start">${ico('back')}</button>
+      <label>Start at <input type="text" id="from" aria-label="Start at, minutes and seconds" placeholder="1:25" autocomplete="off"></label>
+      <select id="songJump" aria-label="Jump to a section or lyric"></select>
       <label><input type="checkbox" id="loop"> Loop</label>
-      <button class="ghost" id="secToggle" type="button">Section</button>
-      <span class="row" id="secBox" hidden>
-        <label>From <input type="text" id="from" size="4" value="${fmtTime(firstIn)}"></label>
-        <label>To <input type="text" id="to" size="4" value="${fmtTime(an.duration)}"></label>
+      <button class="ghost" id="secToggle" type="button" aria-controls="secBox" aria-expanded="false">Section</button>
+      <div class="row" id="secBox" hidden>
+        <label>End at <input type="text" id="to" aria-label="End at, minutes and seconds" autocomplete="off"></label>
         <button id="setA" title="Set section start to the playhead">Start here</button>
         <button id="setB" title="Set section end to the playhead">End here</button>
-      </span>
+        <button id="saveSection">Save section</button>
+        <button id="removeSection" class="ghost" hidden>Remove saved section</button>
+      </div>
     </div>
     <div class="card opts">
       <label>Part <select id="part">${Object.entries(PARTS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></label>
@@ -1818,19 +1830,19 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
     </div>
     <div class="legend small"><span><i style="background:var(--green)"></i>within ${s.greenCents}¢</span><span><i style="background:var(--amber)"></i>within ${s.amberCents}¢</span><span><i style="background:var(--red)"></i>off</span><span>Drag the track to move around when stopped. Headphones work best.</span></div>
     <p class="small" id="noteSrc">${noteSourceLine(an)}</p>
+    ${an.high_accuracy ? `<p class="small dim">High-accuracy analysis · ${an.melody_sources ? 'Compared vocal tracks by phrase' : 'Used the saved guide'}.</p>` : ''}
     <p class="dim small">Wrong notes, or the guide vocal singing a backing part? <a href="#/song/${id}/edit">Fix them in the editor</a>${an.notes_edited || an.vocal_fixes?.length ? ' (this song has your fixes in it)' : ''}.</p>
     ${an.backing || !an.lead_split ? '' : `<p class="dim small" id="backHint">Want the backing vocals on their own slider? <button id="splitBack">Re-analyse this song</button> (takes a few minutes; lyrics, key and scores are kept).</p>`}
     ${Math.abs(an.tuning || 0) >= 10 ? `<p class="dim small">Recording is tuned ${an.tuning > 0 ? '+' : ''}${an.tuning}¢ from A440; targets follow it.</p>` : ''}
     <div id="res"></div>
     <div id="takes"></div>`;
   const stage = $('#stage');
-  const parseT = v => { const p = String(v).split(':').map(Number); return p.length === 2 ? p[0] * 60 + p[1] : p[0] || 0; };
-  const sec = () => ({ from: clamp(parseT($('#from').value), 0, an.duration), to: clamp(parseT($('#to').value), 0, an.duration) });
   const vols = { accomp: +$('#vAcc').value, backing: +($('#vBack')?.value ?? 0.9), vocals: +$('#vVoc').value };
   const P = new Practice(stage, { ...an, duration: an.duration }, { buffers: {} }, {
-    settings: s, volumes: vols, sectionRef: sec, showContour: () => $('#contour').checked, start: firstIn,
+    settings: s, volumes: vols, showContour: () => $('#contour').checked, start: firstIn,
   });
-  cleanup = () => { P.destroy(); stopMic(); };
+  const seek = setupSongSeek(id, an, P);
+  cleanup = () => { seek.cancelLoop(); P.destroy(); stopMic(); };
   $('#showLoud').onchange = e => { try { localStorage.setItem('vl-showLoud', e.target.checked ? '1' : '0'); } catch { /* ignore */ } };
 
   // ---- the part you sing
@@ -1922,11 +1934,11 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
       song.title = upd.title; $('#songTitle').textContent = upd.title;
     } catch (err) { toast(err.message); }
   };
-  setupLyrics(id, P, song);
+  setupLyrics(id, P, song, seek);
   songTakes($('#takes'), id);
   $('#res').addEventListener('click', e => { const b = e.target.closest('[data-overlay]'); if (b) openOverlay(+b.dataset.overlay); });
   const lessonCtl = lessonId && typeof setupSongLesson === 'function' ? (await course(), setupSongLesson(lessonId, {
-    id, song, an, P, sec, view,
+    id, song, an, P, view,
     setGuide: v => { $('#vVoc').value = v; vols.vocals = v; P.setVolume('vocals', v); },
     setLyrics: on => { $('#showLyr').checked = on; $('#lyr').hidden = !on; },
     setPart: k => { if ($('#part').disabled) { part = k; setSongPref(id, 'part', k); return; } $('#part').value = k; $('#part').dispatchEvent(new Event('change')); },
@@ -1939,24 +1951,30 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
   $('#vVoc').oninput = e => { vols.vocals = +e.target.value; P.setVolume('vocals', vols.vocals); };
   $('#octFree').onchange = e => { s.octaveFree = e.target.checked; saveSettings({ octaveFree: s.octaveFree }); };
   $('#judgeLine').onchange = e => { s.judgeBy = e.target.checked ? 'line' : 'notes'; saveSettings({ judgeBy: s.judgeBy }); };
-  $('#secToggle').onclick = () => { $('#secBox').hidden = !$('#secBox').hidden; };
-  $('#setA').onclick = () => { $('#from').value = fmtTime(P.now()); };
-  $('#setB').onclick = () => { $('#to').value = fmtTime(P.now()); };
-  $('#restart').onclick = () => { if (!P.playing) P.pos = sec().from; };
   const playBtn = $('#play');
   async function go() {
-    const { from, to } = sec();
-    if (to - from < 2) return toast('Section is too short');
-    if (needsTimingCheck() && !(await timingCheck())) return;
-    stopOverlay();
-    const start = P.pos >= from && P.pos < to - 1 ? P.pos : from;
-    playBtn.textContent = 'Stop'; $('#res').innerHTML = '';
-    try { await P.play({ from: start, to }); } catch (e) { playBtn.innerHTML = ico('play') + 'Sing'; return toast(e.message, 6000); }
+    if (playBtn.disabled || P.playing || !document.body.contains(stage)) return;
+    const section = seek.playRange();
+    if (!section) return;
+    playBtn.disabled = true;
+    seek.lock(true);
+    try {
+      if (needsTimingCheck() && !(await timingCheck())) return;
+      if (!document.body.contains(stage)) return;
+      stopOverlay();
+      await P.play(section);
+      playBtn.textContent = 'Stop'; $('#res').innerHTML = '';
+    } catch (e) { toast(e.message, 6000); }
+    finally {
+      playBtn.disabled = false;
+      if (!P.playing) seek.lock(false);
+    }
   }
   const origStop = P.stop.bind(P);
   P.stop = async (finished) => {
     const res = await origStop(finished);
     if (!res || !document.body.contains(stage)) return res;   // left the page mid-song
+    seek.lock(false);
     playBtn.innerHTML = ico('play') + 'Sing';
     $('#res').innerHTML = resultsHTML(res, s); bindLatencyButton($('#res'));
     let runP = Promise.resolve(null);
@@ -1987,8 +2005,7 @@ route(/^\/song\/([0-9a-f]{12})(?:\?lesson=(\d\.\d))?$/, async (id, lessonId) => 
         });
       }
     }
-    if (finished && $('#loop').checked) { P.pos = sec().from; setTimeout(go, 1200); }
-    else if (finished) P.pos = sec().from;
+    if (finished) seek.finished(go);
     return res;
   };
   playBtn.onclick = () => (P.playing ? P.stop(false) : go());
@@ -2546,8 +2563,12 @@ route(/^\/settings$/, async () => {
       <button id="preset-b">Beginner tolerances</button><button id="preset-a">Advanced tolerances</button></div>
     <h2>New songs</h2>
     <div class="card">
+      <label class="row"><input type="checkbox" id="highAccuracy" ${s.highAccuracy ? 'checked' : ''}> High-accuracy melody detection</label>
+      <p class="small dim">Compare vocal tracks phrase by phrase and check for quiet or missed notes. This takes longer. The editor marks uncertain notes in amber. For a saved song, choose Re-analyse from its menu to apply this setting.</p>
+    </div>
+    <div class="card">
       <label class="row"><input type="checkbox" id="splitBacking" ${s.splitBacking ? 'checked' : ''}> Split backing vocals from the lead</label>
-      <p class="small dim">Off: songs are only split into vocals and music. The guide vocal is every voice in the song, and the notes are found from all of them. On: a second step pulls the backing vocals out of the guide onto their own slider, so harmonies don’t pull the notes off the tune, but sometimes it takes the wrong part (fixable in the editor).</p>
+      <p class="small dim">Turn this on to give backing vocals their own volume slider. Leave it off to hear every voice in the guide. High-accuracy detection works with either setting.</p>
       <div class="row" id="splitApply"></div>
     </div>
     <h2>Microphone on this device</h2>
@@ -2602,6 +2623,15 @@ route(/^\/settings$/, async () => {
       splitInfo();
     });
   }
+  $('#highAccuracy').onchange = async e => {
+    const box = e.target;
+    box.disabled = true;
+    try {
+      await saveSettings({ highAccuracy: box.checked });
+      toast(box.checked ? 'High-accuracy melody detection on' : 'Standard melody detection on');
+    } catch (err) { box.checked = !box.checked; toast(err.message); }
+    finally { box.disabled = false; }
+  };
   $('#splitBacking').onchange = async e => { await saveSettings({ splitBacking: e.target.checked }); toast(e.target.checked ? 'New songs will have the backing vocals split out' : 'New songs: just vocals and music'); splitInfo(); };
   splitInfo();
   api('/api/me').then(m => { if (m.login && $('#signout')) $('#signout').hidden = false; }).catch(() => {});
