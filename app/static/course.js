@@ -957,17 +957,12 @@ route(/^\/placement$/, async () => {
 }, 'lessons');
 
 // Course finale pinned at the top of Progress.
-window.addEventListener('hashchange', pinFinale);
-window.addEventListener('DOMContentLoaded', pinFinale);
 async function pinFinale() {
-  if (!/^#\/history/.test(location.hash)) return;
-  await course();
-  setTimeout(async () => {
-    const box = $('#finale');
-    if (!box || !C.finale) return;
-    let take = null;
-    if (C.finale.runId) { try { take = (await api(`/api/runs/${C.finale.runId}`)).take; } catch { /* deleted */ } }
-    box.innerHTML = `<div class="card pass"><b>Course finale</b> · ${esc(C.finale.title)} · ${C.finale.score}% · ${fmtDate(C.finale.at / 1000)}
-      ${take ? `<p><audio controls src="/media/takes/${esc(take)}"></audio></p>` : ''}</div>`;
-  }, 300);
+  const box = $('#finale');
+  const { finale } = await course();
+  if (!box || !finale) return;
+  let take = null;
+  if (finale.runId) { try { take = (await api(`/api/runs/${finale.runId}`)).take; } catch { /* deleted */ } }
+  box.innerHTML = `<div class="card pass"><b>Course finale</b> · ${esc(finale.title)} · ${finale.score}% · ${fmtDate(finale.at / 1000)}
+    ${take ? `<p><audio controls src="/media/takes/${esc(take)}"></audio></p>` : ''}</div>`;
 }

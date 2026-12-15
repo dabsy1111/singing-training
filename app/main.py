@@ -955,6 +955,11 @@ def take_media(name: str):
     return FileResponse(p)
 
 
+@app.get("/api/progress")
+def progress():
+    return db.progress_runs()
+
+
 @app.get("/api/stats")
 def stats():
     """Per-note and per-interval accuracy across everything sung so far."""
@@ -1059,7 +1064,7 @@ def me():
 
 def versioned(html: str) -> str:
     for name in ("style.css", "mic-filter.js", "song-seek.js", "app.js", "editor.js", "lessons.js", "course.js", "overlay.js",
-                 "coach/coach.css", "coach/coach.js"):
+                 "progress.js", "coach/coach.css", "coach/coach.js"):
         html = html.replace(f"/static/{name}\"", f"/static/{name}?v={VERSION}\"")
     return html.replace("</head>", f'<script>window.VL_VERSION="{VERSION}";</script>\n</head>', 1)
 

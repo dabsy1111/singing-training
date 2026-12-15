@@ -150,7 +150,7 @@ def list_runs(limit=200, kind=None, ref=None, with_details=False):
         args.append(ref)
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY created DESC LIMIT ?"
+    sql += " ORDER BY created DESC, id DESC LIMIT ?"
     args.append(limit)
     rows = q(sql, args)
     for r in rows:
@@ -159,6 +159,36 @@ def list_runs(limit=200, kind=None, ref=None, with_details=False):
         else:
             r.pop("details", None)
     return rows
+
+
+def progress_runs(limit=5000):
+    """Keep enough per attempt to filter locally without sending every note and answer."""
+    rows = q("SELECT * FROM runs ORDER BY created DESC, id DESC LIMIT ?", (limit + 1,))
+    more = len(rows) > limit
+    if more:
+        rows.pop()
+    for row in rows:
+        details = json.loads(row.pop("details") or "{}")
+        row["section"] = details.get("section")
+        row["judgedBy"] = details.get("judgedBy")
+        # Store [count, sum] so a short attempt doesn't outweigh a long one
+        # when computing an individual pitch or ear-training item average.
+        items = row["items"] = {}
+        if row["kind"] == "ear":
+            scores = ((a.get("item"), int(bool(a["correct"]))) for a in details.get("answers", [])
+                      if "correct" in a)
+        else:
+            row["landed"] = 0
+            scores = ((n.get("midi"), n.get("score")) for n in details.get("notes", []))
+        for key, score in scores:
+            if key is None or score is None:
+                continue
+            pair = items.setdefault(str(key), [0, 0])
+            pair[0] += 1
+            pair[1] += score
+            if row["kind"] != "ear" and score >= 0.75:
+                row["landed"] += 1
+    return {"runs": rows, "more": more}
 
 
 def get_run(run_id):

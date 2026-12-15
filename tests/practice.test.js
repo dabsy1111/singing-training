@@ -32,6 +32,33 @@ function page(...scripts) {
   return ctx;
 }
 
+test('daily progress uses local dates, includes zero scores and skips ungraded attempts', () => {
+  const { progressSeries, progressSince } = page('progress.js');
+  const day = new Date(2026, 11, 15);
+  const midnight = day.getTime() / 1000;
+  const runs = [null, 80, 0, 60].map((score, i) => ({ score, created: midnight + 2 - i }));
+  const days = progressSeries(runs, true);
+  assert.deepEqual(Array.from(days, p => p.score), [40, 60]);
+  assert.deepEqual(Array.from(progressSeries(runs, false), p => p.score), [80, 0, 60]);
+  assert.equal(progressSince(7, day), new Date(2026, 11, 9).getTime() / 1000);
+});
+
+test('progress compares equal groups of recent attempts on the same activity', () => {
+  const { progressComparison } = page('progress.js');
+  const rows = [80, 90, 60, 70, 0].map(score => ({ kind: 'song', title: 'Song', ref: 'same', score }));
+  assert.match(progressComparison(rows), /85%, 20 points higher.*65%/);
+  rows[0].section = { from: 40, to: 60 };
+  assert.match(progressComparison(rows), /different sections/);
+  rows[1].ref = 'other';
+  assert.match(progressComparison(rows), /Choose one activity/);
+});
+
+test('progress weights each graded pitch by count and keeps its octave', () => {
+  const { progressItems } = page('progress.js');
+  const items = progressItems([{ items: { 60: [3, 3], 72: [3, 0] } }, { items: { 60: [1, 0] } }]);
+  assert.deepEqual(Array.from(items, p => [p.key, p.score]), [['72', 0], ['60', 75]]);
+});
+
 function songPlayer() {
   const ctx = page('song-seek.js');
   const prefs = new Map();
