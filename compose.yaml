@@ -15,6 +15,7 @@ services:
       SEPARATOR: ${SEPARATOR:-roformer}          # roformer (most accurate) or demucs (about 5x faster)
       DEMUCS_MODEL: ${DEMUCS_MODEL:-htdemucs}    # only used when SEPARATOR=demucs: htdemucs, htdemucs_ft or mdx_extra
       PROCESS_THREADS: ${PROCESS_THREADS:-5}
+      POLYPHONIC_RECOVERY: ${POLYPHONIC_RECOVERY:-0}  # experimental, high accuracy only
       FAST_REANALYSE: ${FAST_REANALYSE:-0}
       SEPARATION_TIMEOUT_SECONDS: ${SEPARATION_TIMEOUT_SECONDS:-7200}
       YTDLP_AUTO_UPDATE: ${YTDLP_AUTO_UPDATE:-1}

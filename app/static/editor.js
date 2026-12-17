@@ -81,6 +81,7 @@
     const v = { t0: 0, pps: 0, lo: 48, rows: 18 };
     const reasons = { recovered: 'Filled a gap using the pitch line', octave: 'Corrected a short octave jump',
       repeat: 'Repeated pitch separated by a quiet gap',
+      polyphonic: 'Two voices overlap. Check which singer carries the melody.',
       weak: 'Limited pitch evidence', backing: 'Melody found in the backing track',
       conflict: 'The vocal tracks disagree', chart: 'The chart and pitch line disagree' };
     const review = new Map();

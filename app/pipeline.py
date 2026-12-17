@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +43,7 @@ MAX_MINUTES = float(os.environ.get("MAX_SONG_MINUTES", "12"))
 PITCH_MODEL = os.environ.get("PITCH_MODEL", "swiftf0")   # swiftf0 | crepe (CREPE_MODEL picks tiny/full)
 CREPE_MODEL = os.environ.get("CREPE_MODEL", "tiny")       # tiny (fast) | full (~15x slower on CPU)
 LEAD_SPLIT = os.environ.get("LEAD_SPLIT", "1") == "1"     # split lead from backing vocals
+POLYPHONIC = os.environ.get("POLYPHONIC_RECOVERY", "0") == "1"
 KARAOKE_MODEL = Path(os.environ.get("KARAOKE_MODEL", "/models/UVR_MDXNET_KARA_2.onnx"))
 NOTE_MODEL = os.environ.get("NOTE_MODEL", "game_checked")  # game_checked (GAME notes the pitch line backs up) | game | contour (notes from the pitch line)
 GAME_MODEL = Path(os.environ.get("GAME_MODEL", "/models/GAME-1.0.3-small-onnx"))
@@ -1111,9 +1113,9 @@ def split_lead(d: Path, vocals: Path, accomp: Path) -> tuple[Path, Path, tuple[P
 # analyse
 # --------------------------------------------------------------------------
 
-def compare_vocals(d: Path, vocals: Path, accomp: Path, split_wanted: bool, *,
-                   song_id=None, duration=None, choice=None):
-    """Compare candidates before encoding. Only change playback if split was requested."""
+@contextmanager
+def vocal_candidates(d, vocals):
+    """Keep temporary stems alive while comparing selections on the same evidence."""
     import soundfile as sf
     from .mdx import MDX
 
@@ -1122,6 +1124,8 @@ def compare_vocals(d: Path, vocals: Path, accomp: Path, split_wanted: bool, *,
         paths = {"mix": vocals}
         if LEAD_SPLIT and KARAOKE_MODEL.is_file():
             audio, sr = sf.read(vocals, dtype="float32", always_2d=True)
+            if audio.shape[1] == 1:
+                audio = np.repeat(audio, 2, axis=1)
             if sr != 44100 or audio.shape[1] != 2:
                 raise PipelineError("Expected a stereo vocal stem at 44100 Hz")
             parts = MDX(KARAOKE_MODEL.as_posix(), threads=THREADS).split(audio.T)
@@ -1135,17 +1139,48 @@ def compare_vocals(d: Path, vocals: Path, accomp: Path, split_wanted: bool, *,
         for name, path in paths.items():
             tuning = tracks["mix"]["tuning"] / 100 if tracks else None
             tracks[name] = analyse_vocals(path, tuning, enhanced=True, evidence=True)
-        contour, notes, spans = accuracy.select(tracks)
+        yield paths, tracks
+
+
+def compare_vocals(d: Path, vocals: Path, accomp: Path, split_wanted: bool, *,
+                   song_id=None, duration=None, choice=None, chart=None, experimental=None,
+                   prepared=None):
+    """Compare before encoding. An injected song-time candidate bypasses lookup only."""
+    if experimental is None:
+        experimental = POLYPHONIC
+    if experimental and prepared is None:
+        import soundfile as sf
+        if not sf.info(vocals).frames:
+            return dict(hop=HOP_S, contour=[], notes=[], range=None, tuning=0., loud=[],
+                        loud_hop=LOUD_HOP_S, note_model="contour", high_accuracy=True,
+                        polyphonic_recovery=True, melody_sources=[]), None
+    with (nullcontext(prepared) if prepared else vocal_candidates(d, vocals)) as (paths, tracks):
+        base, original, spans = accuracy.select(tracks)
+        contour, notes = base, original
+        patches = []
+        if experimental:
+            from . import polyphonic
+            groups = list(polyphonic.attacks(vocals, tracks["mix"]["tuning"] / 100, len(base)))
+            contour, notes, patches = polyphonic.recover(groups, tracks, base, original)
         result = dict(tracks["mix"], contour=contour, notes=notes, range=note_range(notes))
-        if song_id:
+        if song_id or chart is not None:
             result["duration"] = duration
             if choice is not None:
                 result["note_choice"] = choice
-            pick = external_notes(song_id, d, result)
+            if chart is not None:
+                pick = apply_note_choice(result, {"candidates": [chart]}, choice)
+            else:
+                pick = external_notes(song_id, d, result)
             # Only charts that passed alignment may influence the vocal source.
             # An explicit weak chart can still be displayed at the user's request.
             if pick and pick["verdict"] in ("use", "merge"):
-                contour, notes, spans = accuracy.select(tracks, pick["notes"])
+                prior = pick["notes"]
+                if experimental:
+                    local = polyphonic.check_identity(prior, notes)
+                    prior = polyphonic.supported_chart(tracks, local)
+                contour, notes, spans = accuracy.select(tracks, prior)
+                if experimental:
+                    contour, notes, patches = polyphonic.recover(groups, tracks, contour, notes, local)
                 result.update(contour=contour, notes_detected=notes)
                 apply_note_choice(result, {"candidates": [pick]}, choice)
         db_curve = result.pop("_db").copy()
@@ -1157,8 +1192,11 @@ def compare_vocals(d: Path, vocals: Path, accomp: Path, split_wanted: bool, *,
         result.update(melody_sources=spans,
                       loud=loudness_curve(db_curve, np.isfinite(np.asarray(contour, dtype=float))))
         split = None
+        if experimental:
+            result["polyphonic_recovery"] = True
         if split_wanted and "lead" in paths:
-            split = accuracy.render_split(paths, spans, accomp, d)
+            replacements = polyphonic.masked_audio(vocals, patches) if patches else ()
+            split = accuracy.render_split(paths, spans, accomp, d, replacements)
         return result, split
 
 

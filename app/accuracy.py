@@ -272,7 +272,7 @@ def centre_vocal(src, dst):
     return side_power > 0.001 * total_power
 
 
-def render_split(paths, spans, band, d):
+def render_split(paths, spans, band, d, replacements=()):
     """Crossfade the chosen guide at switches. Return the residual to backing."""
     from contextlib import ExitStack
     import soundfile as sf
@@ -281,7 +281,10 @@ def render_split(paths, spans, band, d):
         inputs = {k: stack.enter_context(sf.SoundFile(v)) for k, v in paths.items()}
         music = stack.enter_context(sf.SoundFile(band))
         sr = music.samplerate
-        out = {k: stack.enter_context(sf.SoundFile(d / (k + ".wav"), "w", sr, 2, subtype="FLOAT"))
+        channels = inputs["mix"].channels
+        out = {k: stack.enter_context(sf.SoundFile(d / (k + ".wav"), "w", sr,
+                                                  max(music.channels, channels) if k == "music" else channels,
+                                                  subtype="FLOAT"))
                for k in ("lead", "backing", "music")}
         length = min(map(len, [music, *inputs.values()]))
         # Interpolate only around switches (30 ms). The guide is mono in playback.
@@ -289,6 +292,8 @@ def render_split(paths, spans, band, d):
         for span in spans:
             times.extend([span["t0"] + 0.015, span["t1"] - 0.015])
             sources.extend([span["source"]] * 2)
+        patches = iter(replacements)
+        patch = next(patches, None)
         for a in range(0, length, sr * 10):
             n = min(sr * 10, length - a)
             t = (np.arange(n) + a) / sr
@@ -299,8 +304,18 @@ def render_split(paths, spans, band, d):
                     mix = x
                 gain = np.interp(t, times, [s == name for s in sources])
                 lead += gain * x.mean(axis=1)
+            # Recovered attacks can straddle a ten-second I/O boundary.
+            while patch is not None and patch[0] < a + n:
+                start, y, fade = patch
+                left, right = max(start, a), min(start + len(y), a + n)
+                dst = lead[left-a:right-a]
+                src = slice(left-start, right-start)
+                dst += fade[src] * (y[src] - dst)
+                if start + len(y) > a + n:
+                    break
+                patch = next(patches, None)
             backing = mix - lead[:, None]
-            out["lead"].write(np.column_stack((lead, lead)))
+            out["lead"].write(np.repeat(lead[:, None], channels, axis=1))
             out["backing"].write(backing)
             out["music"].write(music.read(n, dtype="float32", always_2d=True) + backing)
     return d / "lead.wav", d / "music.wav", (band, d / "backing.wav")

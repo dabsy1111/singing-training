@@ -151,7 +151,36 @@ The worker compares the combined vocals, the lead and backing tracks when Karaok
 
 **Split backing vocals from the lead** controls playback separately. With it off, the guide contains all voices. With it on, the guide follows the selected voice with short crossfades, and the remaining voices go to the backing slider. Changes of source can be audible.
 
+**Experimental recovery for centred duets** is off by default. Set `POLYPHONIC_RECOVERY=1` in Compose and enable high accuracy to try it on a new import or re-analysis with the original audio. It looks for two stable harmonic series and uses recent solo notes to help follow the singer. Recovered notes are marked for review. With playback splitting enabled it also filters the selected singer's harmonics. See [measurements and limits](tests/melody-results.md) before trying it.
+
 In **Fix them in the editor**, use **Next uncertain note** to jump to an amber note. The panel explains why the app flagged it. Listen before moving or deleting it. Amber marks are suggestions and carry no scoring penalty.
+
+### Testing and rolling back the duet build
+
+Keep the current image digest, stack YAML and `.env`. Stop writes and back up `data/` before changing an existing stack. For a trial, use a separate data directory, unused host ports and unique container names. Build the checked-out development commit on the Docker host in a Linux shell.
+
+```sh
+git archive --format=tar HEAD | docker build -t vocal-lab:polyphonic-dev -
+```
+
+For Compose, save this as `polyphonic.yaml` beside `compose.yaml`. For Dockge, edit the same three fields under the existing `app` service, keeping its other environment variables and volumes. Choose **Deploy** with the local image already built on that host.
+
+```yaml
+services:
+  app:
+    image: vocal-lab:polyphonic-dev
+    pull_policy: never
+    environment:
+      POLYPHONIC_RECOVERY: "1"
+```
+
+```sh
+docker compose -f compose.yaml -f polyphonic.yaml config --quiet
+docker compose -f compose.yaml -f polyphonic.yaml up -d
+docker compose ps
+```
+
+Wait for a healthy app and check a known duet with high accuracy enabled. For a quick rollback, set the flag to `"0"` and recreate the app. To roll back the build, remove the override, restore the prior image digest, pull policy and environment, then use `docker compose up -d --force-recreate app` or **Deploy** in Dockge. Existing analyses and encoded guides stay on disk. Re-analyse from source with the old settings or restore the backup with the stack stopped to revert them.
 
 ## Backups
 
