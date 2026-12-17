@@ -1,0 +1,453 @@
+{
+  "date": "2026-12-17",
+  "commit": "a62066b6c0aec2b3f53cc6585ea00daa6f90c75b",
+  "image": "ghcr.io/dabsy1111/singing-training@sha256:a393076e21b21c6b3a44cb5f2e5886915e123437d31916030050478f2bfd6b14",
+  "environment": {
+    "cpu": "AMD Ryzen 7 7800X3D 8-Core Processor",
+    "logical_cpus": 16,
+    "os": "Linux x86_64 WSL2",
+    "threads": 5,
+    "python": "3.13.18",
+    "versions": {
+      "torch": "2.15.0+cpu",
+      "torchaudio": "2.11.1+cpu",
+      "numpy": "2.5.3",
+      "scipy": "1.18.1",
+      "soundfile": "0.14.0",
+      "librosa": "1.0.1",
+      "onnxruntime": "1.32.0",
+      "swift-f0": "0.3.0",
+      "demucs": "4.1.0",
+      "audio-separator": "0.49.1"
+    },
+    "game": "GAME-1.0.3-small-onnx",
+    "karaoke": "UVR_MDXNET_KARA_2.onnx",
+    "pitch": "swiftf0",
+    "roformer": "vocals_mel_band_roformer.ckpt",
+    "demucs": "htdemucs"
+  },
+  "commands": {
+    "default": "python -m tools.benchmark_melody",
+    "upper": "python -m tools.benchmark_melody --upper-lead",
+    "all": "python -m tools.benchmark_melody --separators vocals roformer demucs"
+  },
+  "results": {
+    "default-vocals": {
+      "standard": {
+        "wall_s": 3.398549996,
+        "peak_rss_kib": 1011956,
+        "model": "game_checked",
+        "tuning": -3.0,
+        "starts": 38,
+        "complete": 36,
+        "unmatched": 8,
+        "precision": 0.8181818181818182,
+        "recall": 0.5,
+        "f1": 0.6206896551724138,
+        "silence": 0,
+        "passages": {
+          "solo": {
+            "midpoint": 12,
+            "si_sdr_db": 147.14765905391653
+          },
+          "quiet (-34 dB)": {
+            "midpoint": 0,
+            "si_sdr_db": 115.20440976936818
+          },
+          "vibrato": {
+            "midpoint": 12,
+            "si_sdr_db": 149.175494398752
+          },
+          "harmony x0.5": {
+            "midpoint": 10,
+            "si_sdr_db": 9.059844455410412
+          },
+          "harmony x1": {
+            "midpoint": 4,
+            "si_sdr_db": 3.004933653141235
+          },
+          "harmony x1.5": {
+            "midpoint": 0,
+            "si_sdr_db": -0.5513384924664226
+          }
+        },
+        "separation_s": 0.08489639199999743,
+        "sha256": "1a850eea5ebc4a012f8888a0c787aea95c4f59922d9a70dfe66ce7833a864cd3",
+        "midpoint": 38,
+        "analysis_sha256": "0b063772f83b7022ec5e4a278ebee2330135fcbded1ca972fc5fff9fe6e06413"
+      },
+      "high": {
+        "wall_s": 32.195405623,
+        "peak_rss_kib": 2807960,
+        "model": "game_checked",
+        "tuning": -2.9,
+        "starts": 70,
+        "complete": 66,
+        "unmatched": 8,
+        "precision": 0.8918918918918919,
+        "recall": 0.9166666666666666,
+        "f1": 0.9041095890410958,
+        "silence": 0,
+        "passages": {
+          "solo": {
+            "midpoint": 12,
+            "si_sdr_db": 101.74808395941037
+          },
+          "quiet (-34 dB)": {
+            "midpoint": 11,
+            "si_sdr_db": 23.40562899839842
+          },
+          "vibrato": {
+            "midpoint": 12,
+            "si_sdr_db": 99.61737240954204
+          },
+          "harmony x0.5": {
+            "midpoint": 12,
+            "si_sdr_db": 12.540367662561058
+          },
+          "harmony x1": {
+            "midpoint": 12,
+            "si_sdr_db": 8.075762763610573
+          },
+          "harmony x1.5": {
+            "midpoint": 12,
+            "si_sdr_db": 5.186592265025361
+          }
+        },
+        "midpoint": 71
+      }
+    },
+    "upper-vocals": {
+      "standard": {
+        "wall_s": 3.2907643380000025,
+        "peak_rss_kib": 967844,
+        "model": "game_checked",
+        "tuning": -4.1,
+        "starts": 25,
+        "complete": 22,
+        "unmatched": 16,
+        "precision": 0.5789473684210527,
+        "recall": 0.36666666666666664,
+        "f1": 0.4489795918367347,
+        "silence": 0,
+        "passages": {
+          "High lead, solo": {
+            "midpoint": 10,
+            "si_sdr_db": 135.91218338169224
+          },
+          "Low harmony x1": {
+            "midpoint": 7,
+            "si_sdr_db": 2.7965554221137863
+          },
+          "Low harmony x1.5": {
+            "midpoint": 1,
+            "si_sdr_db": -0.7419095048216311
+          },
+          "Both centred": {
+            "midpoint": 1,
+            "si_sdr_db": -0.2529963082041965
+          },
+          "Lead off centre": {
+            "midpoint": 6,
+            "si_sdr_db": 0.8500394351250578
+          }
+        },
+        "separation_s": 0.06400780100000247,
+        "sha256": "7ac84b0c735428a606b836e78e91b5908c3317b5ef7bb50e80859c4573c4f503",
+        "midpoint": 25,
+        "analysis_sha256": "5af6c1ef053fea9488f40876d085091916e67fe8cba59b51bd11607c38fe1507"
+      },
+      "high": {
+        "wall_s": 24.057988988999995,
+        "peak_rss_kib": 2744536,
+        "model": "game_checked",
+        "tuning": -4.1,
+        "starts": 44,
+        "complete": 37,
+        "unmatched": 24,
+        "precision": 0.6065573770491803,
+        "recall": 0.6166666666666667,
+        "f1": 0.6115702479338843,
+        "silence": 0,
+        "passages": {
+          "High lead, solo": {
+            "midpoint": 10,
+            "si_sdr_db": 102.00987817924167
+          },
+          "Low harmony x1": {
+            "midpoint": 12,
+            "si_sdr_db": 1.5341261540477933
+          },
+          "Low harmony x1.5": {
+            "midpoint": 10,
+            "si_sdr_db": -1.632404705005367
+          },
+          "Both centred": {
+            "midpoint": 3,
+            "si_sdr_db": -0.2529963305804068
+          },
+          "Lead off centre": {
+            "midpoint": 8,
+            "si_sdr_db": -1.1822246921355763
+          }
+        },
+        "midpoint": 43
+      }
+    },
+    "all-vocals": {
+      "standard": {
+        "wall_s": 3.357160104000002,
+        "peak_rss_kib": 1012340,
+        "model": "game_checked",
+        "tuning": -3.0,
+        "starts": 38,
+        "complete": 36,
+        "unmatched": 8,
+        "precision": 0.8181818181818182,
+        "recall": 0.5,
+        "f1": 0.6206896551724138,
+        "silence": 0,
+        "passages": {
+          "solo": {
+            "midpoint": 12,
+            "si_sdr_db": 147.14765905391653
+          },
+          "quiet (-34 dB)": {
+            "midpoint": 0,
+            "si_sdr_db": 115.20440976936818
+          },
+          "vibrato": {
+            "midpoint": 12,
+            "si_sdr_db": 149.175494398752
+          },
+          "harmony x0.5": {
+            "midpoint": 10,
+            "si_sdr_db": 9.059844455410412
+          },
+          "harmony x1": {
+            "midpoint": 4,
+            "si_sdr_db": 3.004933653141235
+          },
+          "harmony x1.5": {
+            "midpoint": 0,
+            "si_sdr_db": -0.5513384924664226
+          }
+        },
+        "separation_s": 0.19880009499999574,
+        "sha256": "52fc83a51a83673178360a3c161755a7a38ac6ebc3955a889705629faaf0a9ea",
+        "midpoint": 38,
+        "analysis_sha256": "0b063772f83b7022ec5e4a278ebee2330135fcbded1ca972fc5fff9fe6e06413"
+      },
+      "high": {
+        "wall_s": 28.903207259,
+        "peak_rss_kib": 2807120,
+        "model": "game_checked",
+        "tuning": -2.9,
+        "starts": 70,
+        "complete": 66,
+        "unmatched": 8,
+        "precision": 0.8918918918918919,
+        "recall": 0.9166666666666666,
+        "f1": 0.9041095890410958,
+        "silence": 0,
+        "passages": {
+          "solo": {
+            "midpoint": 12,
+            "si_sdr_db": 101.74808395941037
+          },
+          "quiet (-34 dB)": {
+            "midpoint": 11,
+            "si_sdr_db": 23.40562899839842
+          },
+          "vibrato": {
+            "midpoint": 12,
+            "si_sdr_db": 99.61737240954204
+          },
+          "harmony x0.5": {
+            "midpoint": 12,
+            "si_sdr_db": 12.540367662561058
+          },
+          "harmony x1": {
+            "midpoint": 12,
+            "si_sdr_db": 8.075762763610573
+          },
+          "harmony x1.5": {
+            "midpoint": 12,
+            "si_sdr_db": 5.186592265025361
+          }
+        },
+        "midpoint": 71
+      }
+    },
+    "all-roformer": {
+      "standard": {
+        "wall_s": 3.6299476919999734,
+        "peak_rss_kib": 2807120,
+        "model": "game_checked",
+        "tuning": -3.1,
+        "starts": 38,
+        "complete": 38,
+        "unmatched": 5,
+        "precision": 0.8837209302325582,
+        "recall": 0.5277777777777778,
+        "f1": 0.6608695652173913,
+        "silence": 0,
+        "passages": {
+          "solo": {
+            "midpoint": 12,
+            "si_sdr_db": 32.91420076002615
+          },
+          "quiet (-34 dB)": {
+            "midpoint": 0,
+            "si_sdr_db": 15.704873506914886
+          },
+          "vibrato": {
+            "midpoint": 12,
+            "si_sdr_db": 33.770867583357145
+          },
+          "harmony x0.5": {
+            "midpoint": 10,
+            "si_sdr_db": 9.045943730731334
+          },
+          "harmony x1": {
+            "midpoint": 4,
+            "si_sdr_db": 3.047764179537949
+          },
+          "harmony x1.5": {
+            "midpoint": 0,
+            "si_sdr_db": -0.5451491097927751
+          }
+        },
+        "separation_s": 106.22426268200002,
+        "sha256": "b96ea7fb78e7146e72035c2c3302a93fa0609ef26fff21877cbb8a3ae2c0048d",
+        "midpoint": 38,
+        "analysis_sha256": "c04c1ee205f05e3db5bd0556f0e9fc6b3920d9335044b792f38ffec0fde8690f"
+      },
+      "high": {
+        "wall_s": 29.572767244000033,
+        "peak_rss_kib": 3359584,
+        "model": "game_checked",
+        "tuning": -3.3,
+        "starts": 69,
+        "complete": 66,
+        "unmatched": 8,
+        "precision": 0.8918918918918919,
+        "recall": 0.9166666666666666,
+        "f1": 0.9041095890410958,
+        "silence": 0,
+        "passages": {
+          "solo": {
+            "midpoint": 12,
+            "si_sdr_db": 32.929154484356744
+          },
+          "quiet (-34 dB)": {
+            "midpoint": 12,
+            "si_sdr_db": 15.703773460126481
+          },
+          "vibrato": {
+            "midpoint": 12,
+            "si_sdr_db": 25.98709136096454
+          },
+          "harmony x0.5": {
+            "midpoint": 12,
+            "si_sdr_db": 12.523269156985005
+          },
+          "harmony x1": {
+            "midpoint": 12,
+            "si_sdr_db": 8.072879581464345
+          },
+          "harmony x1.5": {
+            "midpoint": 10,
+            "si_sdr_db": 2.958738228844692
+          }
+        },
+        "midpoint": 70
+      }
+    },
+    "all-demucs": {
+      "standard": {
+        "wall_s": 3.3610683160000008,
+        "peak_rss_kib": 3359584,
+        "model": "game_checked",
+        "tuning": -3.7,
+        "starts": 37,
+        "complete": 31,
+        "unmatched": 12,
+        "precision": 0.7209302325581395,
+        "recall": 0.4305555555555556,
+        "f1": 0.5391304347826087,
+        "silence": 0,
+        "passages": {
+          "solo": {
+            "midpoint": 12,
+            "si_sdr_db": 18.75363556544556
+          },
+          "quiet (-34 dB)": {
+            "midpoint": 0,
+            "si_sdr_db": 9.715679404588416
+          },
+          "vibrato": {
+            "midpoint": 12,
+            "si_sdr_db": 20.54634342137142
+          },
+          "harmony x0.5": {
+            "midpoint": 10,
+            "si_sdr_db": 8.490268002233595
+          },
+          "harmony x1": {
+            "midpoint": 3,
+            "si_sdr_db": 2.9515926235798275
+          },
+          "harmony x1.5": {
+            "midpoint": 0,
+            "si_sdr_db": -0.7316541138402757
+          }
+        },
+        "separation_s": 18.222834428,
+        "sha256": "83f470e435311c2fa59538c1909838ccfc411c87cf06367d296bbe807ed0ef24",
+        "midpoint": 37,
+        "analysis_sha256": "5a3c36ee370eefff42d2cbafb384b4ee351283a424cac24396c6faba3796aa9d"
+      },
+      "high": {
+        "wall_s": 27.70287118600004,
+        "peak_rss_kib": 3359584,
+        "model": "game_checked",
+        "tuning": -4.0,
+        "starts": 69,
+        "complete": 56,
+        "unmatched": 16,
+        "precision": 0.7777777777777778,
+        "recall": 0.7777777777777778,
+        "f1": 0.7777777777777778,
+        "silence": 0,
+        "passages": {
+          "solo": {
+            "midpoint": 12,
+            "si_sdr_db": 18.75389543375936
+          },
+          "quiet (-34 dB)": {
+            "midpoint": 9,
+            "si_sdr_db": 9.00470879429783
+          },
+          "vibrato": {
+            "midpoint": 12,
+            "si_sdr_db": 14.004204162532348
+          },
+          "harmony x0.5": {
+            "midpoint": 12,
+            "si_sdr_db": 10.900353669630661
+          },
+          "harmony x1": {
+            "midpoint": 12,
+            "si_sdr_db": 7.63348663270487
+          },
+          "harmony x1.5": {
+            "midpoint": 12,
+            "si_sdr_db": 4.943944639198129
+          }
+        },
+        "midpoint": 69
+      }
+    }
+  }
+}
