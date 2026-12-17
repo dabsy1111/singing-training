@@ -18,7 +18,12 @@ import torch
 from app import pipeline as p
 
 SR = 44100
-BEAT = 0.7
+NOTE_SAMPLES = SR // 2
+PAD_SAMPLES = SR // 10  # 100 ms on each side of the sung note
+STEP_SAMPLES = NOTE_SAMPLES + 2 * PAD_SAMPLES
+BEAT = STEP_SAMPLES / SR
+ONSET = PAD_SAMPLES / SR
+OFFSET = (PAD_SAMPLES + NOTE_SAMPLES) / SR
 MELODY = [53, 55, 57, 56, 60, 59, 57, 55, 53, 56, 55, 53]
 UPPER_MELODY = [64, 64, 68, 67, 71, 72, 72, 71, 68, 66, 67, 64]
 VOICE = Path(p.__file__).parent / "static" / "voice"
@@ -30,13 +35,15 @@ def phrase(key, pitches):
     clips = []
     for pitch in pitches:
         t, length = voice["clips"]["a"][str(pitch)]
-        if length < 0.5:
+        if length < NOTE_SAMPLES / SR:
             raise ValueError(f"{key} MIDI {pitch} is too short for a 500 ms label")
-        start = round((t + (length - 0.5) / 2) * SR)
-        x = wav[start:start + SR // 2].copy()
+        start = round((t + (length - NOTE_SAMPLES / SR) / 2) * SR)
+        x = wav[start:start + NOTE_SAMPLES].copy()
+        if len(x) != NOTE_SAMPLES:
+            raise ValueError(f"{key} MIDI {pitch} is truncated in {voice['file']}")
         x[:441] *= np.linspace(0, 1, 441)
         x[-441:] *= np.linspace(1, 0, 441)
-        clips.append(np.pad(x, 4410))
+        clips.append(np.pad(x, (PAD_SAMPLES, PAD_SAMPLES)))
     return np.concatenate(clips)
 
 
@@ -77,7 +84,7 @@ def backing(n):
 def hits(analysis, index, pitches=MELODY):
     count = 0
     for i, midi in enumerate(pitches):
-        t = (index * len(pitches) + i + 0.5) * BEAT
+        t = ((index * len(pitches) + i) * STEP_SAMPLES + STEP_SAMPLES / 2) / SR
         count += any(n["t0"] <= t < n["t1"] and n["midi"] == midi for n in analysis["notes"])
     return count
 
@@ -88,12 +95,12 @@ def note_scores(notes, pitches):
     matched = set()
     onsets = set()
     for note in notes:
-        i = round((note["t0"] - 0.1) / BEAT)
+        i = round((note["t0"] - ONSET) / BEAT)
         if not 0 <= i < len(pitches) or note["midi"] != pitches[i]:
             continue
-        if abs(note["t0"] - (i * BEAT + 0.1)) <= 0.05 + 1e-8:
+        if abs(note["t0"] - (i * BEAT + ONSET)) <= 0.05 + 1e-8:
             onsets.add(i)
-            if abs(note["t1"] - (i * BEAT + 0.6)) <= 0.1 + 1e-8:
+            if abs(note["t1"] - (i * BEAT + OFFSET)) <= 0.1 + 1e-8:
                 matched.add(i)
     hits = len(matched)
     return dict(starts=len(onsets), complete=hits, unmatched=len(notes) - hits,
@@ -150,7 +157,7 @@ def charts(cases):
     for _, _, _, pitches, harmony in cases:
         for m, h in zip(pitches, harmony or pitches):
             t = BEAT * len(clean)
-            clean.append(dict(t0=t + .1, t1=t + .6, midi=m))
+            clean.append(dict(t0=t + ONSET, t1=t + OFFSET, midi=m))
             other.append(dict(clean[-1], midi=h))
     yield "accurate", clean
     for stride in (4, 2):
@@ -218,6 +225,9 @@ def score(cases, analysis, mix, split):
 
 def benchmark(d, separator, upper=False, extended=False, scenarios=False, replay=None):
     cases = list(passages(upper, extended))
+    for name, audio, ref, pitches, _ in cases:
+        if len(audio) != len(ref) or len(ref) != len(pitches) * STEP_SAMPLES:
+            raise ValueError(f"{name}: audio duration does not match the scoring grid")
     stems = np.concatenate([x for _, x, _, _, _ in cases])
     mixed = np.vstack((stems, np.zeros((SR * 3, 2))))
     vocals, band = d / "vocals.wav", d / "no_vocals.wav"

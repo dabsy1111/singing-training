@@ -58,6 +58,37 @@ class AccuracyTests(unittest.TestCase):
 
     @unittest.skipUnless(all(find_spec(name) for name in ("librosa", "torch", "soundfile")),
                          "requires the audio dependencies")
+    def test_upper_benchmark_scores_labels_measured_from_audio(self):
+        from tools.benchmark_melody import SR, UPPER_MELODY, charts, hits, note_scores, passages
+
+        cases = list(passages(upper=True, extended=False))
+        notes = []
+        offset = 0
+        for name, audio, ref, pitches, _ in cases:
+            # Infer note boundaries from digital silence, independently of the
+            # benchmark's timing constants. The fades zero both endpoint samples.
+            active = np.flatnonzero(ref)
+            runs = np.split(active, np.flatnonzero(np.diff(active) > 100) + 1)
+            self.assertEqual(len(runs), 12, name)
+            self.assertEqual(len(audio), 370440, name)
+            self.assertEqual(len(ref), len(audio))
+            for midi, run in zip(pitches, runs):
+                notes.append(note((offset + int(run[0])) / SR,
+                                  (offset + int(run[-1]) + 1) / SR, midi))
+            offset += len(audio)
+
+        self.assertEqual(cases[3][0], "Both centred")
+        self.assertAlmostEqual(notes[36]["t0"], 25.3, delta=2 / SR)
+        self.assertEqual(hits({"notes": notes[36:48]}, 3, UPPER_MELODY), 12)
+        for i, (name, _, _, pitches, _) in enumerate(cases):
+            self.assertEqual(hits({"notes": notes}, i, pitches), 12, name)
+        self.assertEqual(note_scores(notes, UPPER_MELODY * len(cases))["complete"], 60)
+        for measured, expected in zip(notes, dict(charts(cases))["accurate"], strict=True):
+            for key in ("t0", "t1"):
+                self.assertAlmostEqual(measured[key], expected[key], delta=2 / SR)
+
+    @unittest.skipUnless(all(find_spec(name) for name in ("librosa", "torch", "soundfile")),
+                         "requires the audio dependencies")
     def test_benchmark_counts_duplicates_and_late_endings(self):
         from tools.benchmark_melody import note_scores
         pred = [note(0.05, 0.7), note(0.11, 0.61), note(0.8, 1.41, 61), note(1.5, 2., 63)]
