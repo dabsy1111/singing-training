@@ -131,27 +131,36 @@ def check_identity(chart, detected):
     return keep
 
 
-def supported_chart(tracks, chart):
+def supported_chart(tracks, chart, selected):
     """Filter the existing stem-selection bonus before polyphonic recovery.
 
-    A mostly voiced, matching contour and nearby matching notes are needed.
-    A lone match cannot outvote a stable contradictory track or octave.
+    Require an independently tracked match. A run of rival pitches can
+    dominate several stems, so also check the unguided singer nearby.
     """
     tuning = tracks["mix"]["tuning"] / 100
     lines = [np.asarray(t["contour"], dtype=float) - tuning for t in tracks.values()]
+    baseline = np.asarray(selected, dtype=float) - tuning
     supported = []
+    agreement = []
     for note in chart:
         a, b = (round(note[k] / HOP) for k in ("t0", "t1"))
         if a < 0 or b > len(lines[0]) or b - a < 9:
-            supported.append(False)
+            supported.append((False, False))
+            agreement.append(False)
             continue
         error = np.abs(np.stack([line[a:b] for line in lines]) - note["midi"])
         votes = ((error <= .75).mean(axis=1) >= .78).sum()
         conflicts = ((error >= 1.5).mean(axis=1) > .6).sum()
         octave = (np.abs(error - 12) < .75).mean(axis=1).max() > .6
-        supported.append(votes > conflicts and not octave)
-    return [n for i, n in enumerate(chart) if supported[i]
-            and np.mean(supported[max(0, i-2):i+3]) >= .6]
+        supported.append((votes > 0 and not octave, votes > conflicts))
+        agreement.append((abs(baseline[a:b] - note["midi"]) < .75).mean() >= .7)
+    result = []
+    for i, (note, (match, majority)) in enumerate(zip(chart, supported)):
+        local = [agreement[j] for j in range(max(0, i-2), min(len(chart), i+3))
+                 if abs(chart[j]["t0"] - note["t0"]) < 3]
+        if match and np.mean(local) >= (.6 if majority else .8):
+            result.append(note)
+    return result
 
 
 def _guidance(groups, chart):

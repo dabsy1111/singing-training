@@ -45,11 +45,12 @@ class SelectionTests(unittest.TestCase):
         prior = [note(60, 0, .5), note(64, .7, 1.2), note(67, 1.4, 1.9)]
         line = [60]*50 + [None]*20 + [64]*50 + [None]*20 + [67]*50
         tracks = {"mix": track(line, []), "lead": track(line, [])}
-        self.assertEqual(poly.supported_chart(tracks, prior), prior)
+        self.assertEqual(poly.supported_chart(tracks, prior, line), prior)
+        self.assertEqual(poly.supported_chart(tracks, prior, [55]*190), [])
         tracks["backing"] = track([72] * 190, [])
-        self.assertNotIn(prior[0], poly.supported_chart(tracks, prior))
-        self.assertEqual(poly.supported_chart(tracks, [note(60, .2, .7)]), [])
-        self.assertEqual(poly.supported_chart(tracks, [note(67, 2, 2.7)]), [])
+        self.assertNotIn(prior[0], poly.supported_chart(tracks, prior, line))
+        self.assertEqual(poly.supported_chart(tracks, [note(60, .2, .7)], line), [])
+        self.assertEqual(poly.supported_chart(tracks, [note(67, 2, 2.7)], line), [])
 
     def test_crossing_uses_solo_identity_on_either_side(self):
         def v(m, colour):

@@ -1177,9 +1177,14 @@ def compare_vocals(d: Path, vocals: Path, accomp: Path, split_wanted: bool, *,
                 prior = pick["notes"]
                 if experimental:
                     local = polyphonic.check_identity(prior, notes)
-                    prior = polyphonic.supported_chart(tracks, local)
+                    prior = polyphonic.supported_chart(tracks, local, base)
                 contour, notes, spans = accuracy.select(tracks, prior)
                 if experimental:
+                    unguided = np.asarray(base, dtype=float) - tracks["mix"]["tuning"] / 100
+                    for note in notes:
+                        a, b = (round(note[k] / HOP_S) for k in ("t0", "t1"))
+                        if b > a and (np.abs(unguided[a:b] - note["midi"]) >= 1.5).mean() > .6:
+                            note.setdefault("review", "conflict")
                     contour, notes, patches = polyphonic.recover(groups, tracks, contour, notes, local)
                 result.update(contour=contour, notes_detected=notes)
                 apply_note_choice(result, {"candidates": [pick]}, choice)
