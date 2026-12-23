@@ -118,8 +118,11 @@ Tested (Nov 2026) against the official Rock Band charts of 8 songs, with the aud
 Use Safari over the tunnel address (or the LAN address after trusting Caddy's certificate on the phone). Things to know:
 
 - The first time you sing in a session, the timing check runs. With AirPods expect 150–300 ms. Run it again from Settings if you switch to different headphones.
-- While the mic is on, iOS switches AirPods into headset mode, so the music sounds flatter than usual. That's iOS, not the app, and the AirPods mic works fine for pitch.
-- Calls, Siri or another app taking the audio will stop playback; press play again.
+- Connect AirPods before starting the mic. In **Settings → Test mic**, pause for a moment, then sing the same phrase at normal and louder volumes. The peak reading holds for two seconds. Peaks near 0 dB leave little headroom. If notes disappear at those peaks, compare the same phrase with another input. With headphones, leave **Echo cancellation** off. If available, try **Standard** in [Mic Mode](https://support.apple.com/en-au/101993).
+- For loud, distorted notes the tracker checks uncertain pitches again with fewer upper harmonics. The original signal must still support the detected pitch. A loud peak has limited influence on the threshold for the rest of the phrase. The app cannot recover audio silenced by the microphone or browser.
+- If the third harmonic dominates, the tracker checks whether the waveform fits the lower note better. With the mic filter enabled, it also smooths a jump to three times the pitch that returns to the same note within about 90 ms without a break. Sustained jumps keep their original timing.
+- **Normal** and **Light** accept softer notes when the pitch is clear, sustained and louder than the room. This works even if Safari gives the input a generic name. **Strong** keeps a higher minimum level for noisy rooms.
+- If capture is interrupted, unmute Safari if needed. If **Restart mic** stays visible, tap it to reopen the input. Run the timing check again after switching headphones.
 - Safari → Share → **Add to Home Screen** gives it its own icon.
 
 ### YouTube
@@ -192,8 +195,10 @@ Run the regression tests from the project root with Python 3.11 or newer, NumPy 
 
 ```sh
 python -m unittest discover -s tests -v
-node --test tests/practice.test.js
+node --test tests/*.test.js
 ```
+
+To test live pitch detection with the bundled singer recordings, run `node tools/benchmark_mic.js` with FFmpeg on your path. It reduces bass and treble, resamples to 16 kHz and tests quiet, normal and hard-clipped vocals. A fourth stress test cuts gain by 36 dB halfway through an overdriven note. A clip counts as heard if at least five frames in its middle 60% are within 50 cents of the labelled pitch. Use the correct and missed frame counts to check for dropouts during a note. This simulation does not test Safari routing or physical AirPods.
 
 For a repeatable offline audio comparison, run `python -m tools.benchmark_melody` from the project root with the app's models and dependencies. Add `--separators vocals roformer demucs` to compare both separators against the same generated accompaniment. Use `--upper-lead` for a different melody with the higher singer on lead and different stereo positions. The script checks pitch at each note's centre, measures complete notes within 50 ms of their expected start and 100 ms of their end, counts false starts and compares the guide against the known lead. See [the results and limitations](tests/melody-results.md).
 

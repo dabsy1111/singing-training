@@ -14,10 +14,8 @@
 //   - Low-pass at 3.5 kHz (4th order), then decimate to ~16 kHz. Breath noise and sibilance
 //     live up there and only muddy the periodicity; the decimation no longer aliases them down.
 //
-// Pitch: YIN with one addition. Bluetooth headset mics (AirPods in call mode) and small desk
-// mics roll off the bass, so a low male note can arrive with its fundamental nearly gone. YIN
-// then sometimes takes the second harmonic and reports the note an octave too high. If the
-// period twice as long is clearly more periodic than the one picked, the longer one wins.
+// Pitch: a bass-light mic can leave the second or third harmonic dominant.
+// Check whether two or three cycles of YIN's first choice repeat more cleanly.
 
 class Biquad {
   constructor(type, f, fs, q) {
@@ -53,10 +51,12 @@ class PitchProcessor extends AudioWorkletProcessor {
     this.minLag = Math.floor(this.rate / 1100);
     this.maxLag = Math.min(this.win - 2, Math.ceil(this.rate / 65));
     this.d = new Float32Array(this.maxLag + 2);
+    this.loudD = new Float32Array(this.d.length);
     const lpF = Math.min(3500, 0.42 * this.rate);
     this.hp = new Biquad('hp', 55, fs, Math.SQRT1_2);
     this.lp1 = new Biquad('lp', lpF, fs, 0.5412);              // 4th-order Butterworth as two biquads
     this.lp2 = new Biquad('lp', lpF, fs, 1.3066);
+    this.loudLP = new Biquad('lp', 900, this.rate, Math.SQRT1_2);
     this.peak = 0;
     this.chan = 0; this.chE = [0, 0];
   }
@@ -115,14 +115,62 @@ class PitchProcessor extends AudioWorkletProcessor {
     return best;
   }
 
+  // Parabolic interpolation around a YIN minimum.
+  period(t) {
+    const d = this.d;
+    if (t >= this.maxLag) return t;
+    const curvature = d[t - 1] + d[t + 1] - 2 * d[t];
+    const slope = d[t + 1] - d[t - 1];
+    return curvature > 0 && Math.abs(slope) <= curvature
+      ? t - slope / (2 * curvature) : t;
+  }
+
+  // Compare the waveform at fractional periods. If a real high note repeats
+  // every 17⅓ samples, testing only integer shifts unfairly favours lag 52.
+  // Four-point Lagrange interpolation keeps this check allocation-free.
+  periodError(t) {
+    const lag = this.period(t), k = Math.floor(lag), f = lag - k;
+    const a = -f * (f - 1) * (f - 2) / 6, b = (f + 1) * (f - 1) * (f - 2) / 2;
+    const c = -(f + 1) * f * (f - 2) / 2, d = (f + 1) * f * (f - 1) / 6;
+    const x = this.buf, n = this.win - this.maxLag - 2;
+    let diff = 0, power = 0;
+    for (let i = 0; i < n; i++) {
+      const j = i + k;
+      const y = a * x[j - 1] + b * x[j] + c * x[j + 1] + d * x[j + 2];
+      const v = x[i] - y;
+      diff += v * v;
+      power += x[i] * x[i] + y * y;
+    }
+    return power > 0 ? diff / power : 1;
+  }
+
   detect() {
-    const x = this.buf, W = this.win, d = this.d;
+    const x = this.buf, W = this.win;
     let energy = 0;
     for (let i = 0; i < W; i++) energy += x[i] * x[i];
     const rms = Math.sqrt(energy / W);
-    // -60 dB: quiet enough for the voice range profile's softest notes. The mic filter still
-    // ignores anything under 0.004 (-48 dB) for everything else.
+    // -60 dB: leave room for soft headset input and the voice range profile.
     if (rms < 0.001) return { hz: 0, clarity: 0, rms };
+    const pitch = this.yin(rms);
+    if (rms < 0.1 || !pitch.hz || pitch.clarity >= 0.90) return pitch;
+
+    // Distortion on loud vowels can obscure the period with upper harmonics.
+    // Check marginal frames with those harmonics attenuated. Only the scratch
+    // window changes, preserving the original meter level and the next window.
+    this.loudD.set(this.d);
+    const lp = this.loudLP;
+    lp.z1 = lp.z2 = 0;
+    for (let i = 0; i < W; i++) x[i] = lp.run(x[i]);
+    const filtered = this.yin(rms);
+    if (!filtered.hz || filtered.clarity < Math.max(0.88, pitch.clarity + 0.04)) return pitch;
+    // The original signal must also repeat at this period. The unfiltered
+    // minimum can land at a multiple of it when the first dip is noisy.
+    const lag = Math.round(this.rate / filtered.hz);
+    return this.loudD[lag] <= 0.25 ? filtered : pitch;
+  }
+
+  yin(rms) {
+    const x = this.buf, W = this.win, d = this.d;
     const N = W - this.maxLag;
     // difference function
     for (let tau = 1; tau <= this.maxLag; tau++) {
@@ -150,21 +198,19 @@ class PitchProcessor extends AudioWorkletProcessor {
       if (d[best] > 0.3) return { hz: 0, clarity: 1 - d[best], rms };
       tau = best;
     }
-    // Octave-up check: a weak fundamental can leave the half period looking periodic enough to
-    // pass. If twice the period is clearly cleaner (under 60% of the dip we took), use that.
-    // A dip that's already very clean (under 0.04) is trusted as it is.
-    if (d[tau] > 0.04 && 2 * tau <= this.maxLag) {
+    // A real high note also repeats after three cycles. Only prefer the
+    // longer period if it beats BOTH shorter ones by a clear margin. Always
+    // compare against the original lag so corrections can't stack.
+    if (d[tau] > 0.01 && 2 * tau <= this.maxLag) {
       const t2 = this.dipNear(2 * tau, 2);
-      if (t2 > 0 && d[t2] < 0.6 * d[tau]) tau = t2;
+      const first = this.periodError(tau);
+      const second = this.periodError(t2);
+      const t3 = 3 * tau <= this.maxLag ? this.dipNear(3 * tau, 2) : -1;
+      const shorter = Math.min(first, second);
+      if (t3 > 0 && shorter > 0.01 && this.periodError(t3) < 0.4 * shorter) tau = t3;
+      else if (first > 0.01 && second < (first < 0.04 ? 0.25 : 0.6) * first) tau = t2;
     }
-    // parabolic interpolation
-    let better = tau;
-    if (tau > 1 && tau < this.maxLag) {
-      const a = d[tau - 1], b = d[tau], c = d[tau + 1];
-      const den = a + c - 2 * b;
-      if (den !== 0) better = tau + (a - c) / (2 * den);
-    }
-    return { hz: this.rate / better, clarity: 1 - d[tau], rms };
+    return { hz: this.rate / this.period(tau), clarity: 1 - d[tau], rms };
   }
 }
 

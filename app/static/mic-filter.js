@@ -24,6 +24,9 @@ const MIC_FILTER_LEVELS = [
   { clarity: 0.90, floorDb: 14, belowVoiceDb: 15, minRun: 9, gap: 2 }, // strong
 ];
 const MIC_FILTER_NAMES = ['Off', 'Light', 'Normal', 'Strong'];
+// A headset can deliver a clean vowel below the usual 0.004 RMS cutoff. Judge the
+// signal itself so this also works when Safari only reports a generic input name.
+const SOFT_NOTE_RMS = 0.0015;
 
 function createMicFilter(level, rangeLow, rangeHigh) {
   const cfg = MIC_FILTER_LEVELS[level] || null;
@@ -32,7 +35,7 @@ function createMicFilter(level, rangeLow, rangeHigh) {
 
   if (!cfg) {
     // Off: emit straight away, voiced if clear enough.
-    return { delay: 0, push: f => [{ ...f, hz: f.hz > 0 && f.clarity > 0.8 && f.rms >= 0.004 ? f.hz : 0 }] };
+    return { delay: 0, push: f => [{ ...f, hz: f.hz > 0 && f.clarity > 0.8 && f.rms >= SOFT_NOTE_RMS ? f.hz : 0 }] };
   }
 
   // An octave of slack each side of the saved range (never narrower than C3–C5 plus that
@@ -44,7 +47,7 @@ function createMicFilter(level, rangeLow, rangeHigh) {
   // held back long enough to confirm a run, and to still hold a run's last frames when it ends
   const delay = Math.max(cfg.minRun, cfg.gap + 4);
 
-  let floor = 0.003;     // room noise RMS
+  let floor = level === 3 ? 0.003 : 0.0005;   // room noise RMS
   let voice = 0;         // recent singing level (decays slowly)
   const buf = [];        // held frames: { f, ok, run }
   let run = null;        // the run of candidate frames we're in
@@ -53,8 +56,11 @@ function createMicFilter(level, rangeLow, rangeHigh) {
   function candidate(f) {
     if (!(f.hz > 0) || f.clarity < cfg.clarity) return false;
     if (f.hz < loHz || f.hz > hiHz) return false;
-    if (f.rms < Math.max(0.004, floor * floorRatio)) return false;
-    if (voice > 0 && f.rms < voice * voiceRatio) return false;
+    // Allow another 12 dB of dynamics for clear singing, still requiring the
+    // usual margin over the room and a full run of consistent pitch.
+    const soft = level !== 3 && f.clarity >= 0.90;
+    if (f.rms < Math.max(soft ? SOFT_NOTE_RMS : 0.004, floor * floorRatio)) return false;
+    if (f.rms < voice * voiceRatio * (soft ? 0.25 : 1)) return false;
     return true;
   }
 
@@ -104,45 +110,85 @@ function createMicFilter(level, rangeLow, rangeHigh) {
     return { t: e.f.t, hz, clarity: e.f.clarity, rms: e.f.rms };
   }
 
+  function accept(f) {
+    const ok = candidate(f);
+    // Track the room between notes. A quiet pitched note rejected after a
+    // loud one mustn't raise its own threshold for as long as it's held.
+    if (f.rms < floor) floor += (f.rms - floor) * 0.2;
+    else if (!f.hz || f.clarity < cfg.clarity) {
+      // Learn low-level room noise quickly, then rise slowly through louder
+      // unpitched sounds so a breath doesn't hide the next note.
+      const rise = level !== 3 && floor < 0.003 ? 1.02 : 1.002;
+      floor = Math.min(f.rms, floor * rise, 0.05);
+    }
+    floor = Math.max(floor, 0.0003);
+
+    const e = { f, ok, run: null };
+    if (ok) {
+      if (!run || run.ended) run = newRun();
+      let hold = false;
+      if (run.pending === null) {
+        // release() trims the front of the list between frames, so remember
+        // the first frame of a possible jump by identity, not position.
+        if (run.lastHz && Math.abs(cents(f.hz, run.lastHz)) > 250) { run.pending = e; run.anchor = run.lastHz; hold = true; }
+      } else if (Math.abs(cents(f.hz, run.anchor)) > 250) {
+        // the jump held for a second frame: it's a different sound, so start a new run there
+        const b = newRun();
+        b.frames = run.frames.splice(run.frames.indexOf(run.pending));
+        b.frames.forEach(x => { x.run = b; });
+        b.len = b.frames.filter(x => x.ok).length;
+        run.len -= b.len;
+        finishRun(run);
+        run = b;
+      } else run.pending = null;   // a one-frame flicker: the median smooths it over
+      run.len++; run.gapLen = 0; run.lastHz = f.hz;
+      e.run = run; run.frames.push(e);
+      // a jump frame can't confirm the run it jumped away from
+      if (!hold && !run.confirmed && run.len >= cfg.minRun) run.confirmed = true;
+      // Bound the breath gate's reference at −20 dBFS. A belted vowel can
+      // hit full scale before a headset reduces its gain. Using that peak
+      // as the reference can then reject the rest of the phrase for seconds.
+      // Keep the measured RMS intact for the meter, profile and scoring.
+      if (run.confirmed) voice = Math.max(voice, Math.min(f.rms, 0.1));
+    } else if (run && !run.ended) {
+      if (++run.gapLen <= cfg.gap) { e.run = run; run.frames.push(e); }
+      else { finishRun(run); }
+    }
+    voice *= 0.9993;   // about −0.6 dB a second, so quiet passages after loud ones still count
+
+    buf.push(e);
+  }
+
+  // If only the third harmonic survives, the waveform is indistinguishable
+  // from a real high note. Hold just that jump for up to 90 ms. Correct it
+  // only if the same lower note returns with no break in voicing.
+  const third = [];
+  function checkThird(f) {
+    const prev = run?.frames.at(-1)?.f;
+    const last = third.length ? third[third.length - 1] : prev;
+    const continuous = run?.confirmed && !run.ended && !run.gapLen && run.pending === null
+      && f.t > last.t && f.t - last.t <= 0.02 && candidate(f);
+    const high = continuous && Math.abs(cents(f.hz, 3 * prev.hz)) <= 80;
+    if (high && third.length < 9) {
+      third.push(f);
+      return;
+    }
+    if (third.length) {
+      const returned = continuous && f.t - third[0].t < 0.1 && Math.abs(cents(f.hz, prev.hz)) <= 100;
+      for (const h of third) accept(returned ? { ...h, hz: h.hz / 3 } : h);
+      third.length = 0;
+    }
+    accept(f);
+  }
+
   return {
     delay,
     push(f) {
-      const ok = candidate(f);
-      // track room noise: fall fast to quieter frames, creep up slowly when not singing
-      if (f.rms < floor) floor += (f.rms - floor) * 0.2;
-      else if (!ok) floor = Math.min(floor * 1.002, 0.05);
-      floor = Math.max(floor, 0.0003);
-
-      const e = { f, ok, run: null };
-      if (ok) {
-        if (!run || run.ended) run = newRun();
-        let hold = false;
-        if (run.pending === null) {
-          if (run.lastHz && Math.abs(cents(f.hz, run.lastHz)) > 250) { run.pending = run.frames.length; run.anchor = run.lastHz; hold = true; }
-        } else if (Math.abs(cents(f.hz, run.anchor)) > 250) {
-          // the jump held for a second frame: it's a different sound, so start a new run there
-          const b = newRun();
-          b.frames = run.frames.splice(run.pending);
-          b.frames.forEach(x => { x.run = b; });
-          b.len = b.frames.filter(x => x.ok).length;
-          run.len -= b.len;
-          finishRun(run);
-          run = b;
-        } else run.pending = null;   // a one-frame flicker: the median smooths it over
-        run.len++; run.gapLen = 0; run.lastHz = f.hz;
-        e.run = run; run.frames.push(e);
-        // a jump frame can't confirm the run it jumped away from
-        if (!hold && !run.confirmed && run.len >= cfg.minRun) run.confirmed = true;
-        if (run.confirmed) voice = Math.max(voice, f.rms);
-      } else if (run && !run.ended) {
-        if (++run.gapLen <= cfg.gap) { e.run = run; run.frames.push(e); }
-        else { finishRun(run); }
-      }
-      voice *= 0.9993;   // about −0.6 dB a second, so quiet passages after loud ones still count
-
-      buf.push(e);
+      checkThird(f);
       const out = [];
-      while (buf.length > delay) out.push(release(buf.shift()));
+      // Overlap the look-ahead with the existing delay. On a real leap,
+      // release the original samples in order with their original timestamps.
+      while (buf.length && buf.length + third.length > delay) out.push(release(buf.shift()));
       return out;
     },
   };

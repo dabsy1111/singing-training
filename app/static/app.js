@@ -68,7 +68,8 @@ async function settings() { return SETTINGS || (SETTINGS = await api('/api/setti
 async function saveSettings(patch) { SETTINGS = await api('/api/settings', { method: 'PUT', json: patch }); return SETTINGS; }
 
 // ---------------------------------------------------------------- audio
-const A = { ctx: null, ready: null, stream: null, node: null, listeners: new Set(), raw: new Set(), gate: null, smooth: null };
+const A = { ctx: null, ready: null, stream: null, node: null, opening: null, generation: 0,
+  listeners: new Set(), raw: new Set(), gate: null, smooth: null };
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 // Safari 16.4+: tell iOS we play and record at once, so audio isn't muted by the
@@ -133,24 +134,47 @@ function smoothPitch(prev, hz) {
   return 0.35 * hz + 0.65 * prev;
 }
 
-// Is the open mic still feeding us? iOS can end the track (AirPods reconnect, a call, Siri)
-// or leave the detector on a context that's since been replaced; either way no frames arrive.
+// A Safari track can stay live while muted and keep sending silent frames.
+// Check the track as well as the worklet heartbeat. Quiet rooms are still live.
 function micAlive() {
   const tr = A.stream?.getAudioTracks()[0];
-  return !!(tr && tr.readyState === 'live' && A.node && A.ctx && A.node.context === A.ctx && A.ctx.state !== 'closed');
+  return !!(tr && tr.readyState === 'live' && !tr.muted && A.node && A.ctx && A.node.context === A.ctx
+    && A.ctx.state === 'running' && performance.now() - A.lastFrameAt <= 1500);
 }
 
-async function startMic() {
-  if (A.stream && micAlive()) return audioCtx();
-  if (A.stream) teardownMic();   // a dead mic: reopen it instead of carrying on deaf
+function startMic() {
+  if (A.opening) return A.opening;
+  if (micAlive()) return audioCtx();
+  return restartMic();
+}
+
+function restartMic() {
+  // Keep a running playback clock across input changes. Replacing it would
+  // invalidate every scheduled source and pitch timestamp in the current song.
+  const keepClock = !!A.stream && A.ctx?.state === 'running';
+  teardownMic();
+  const generation = A.generation;
+  const opening = openMic(generation, keepClock).catch(err => {
+    if (generation === A.generation) { teardownMic(); setAudioSession('auto'); }
+    throw err;
+  }).finally(() => { if (A.opening === opening) A.opening = null; });
+  A.opening = opening;
+  return opening;
+}
+
+async function openMic(generation, keepClock) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone needs HTTPS. Open the https:// address (see the README).');
   setAudioSession('play-and-record');
   // On iPhone, opening the mic switches AirPods into headset mode, which changes the
   // audio hardware's sample rate. A context made before that can play back garbled,
   // so open the mic first and build the context afterwards. (While the mic is live,
   // iOS lets the page start audio without another tap.)
-  if (IS_IOS && A.ctx && A.ctx.state !== 'closed') { try { await A.ctx.close(); } catch { /* ignore */ } A.ctx = null; }
+  if (A.ctx && A.ctx.state !== 'closed' && !keepClock && (IS_IOS || A.ctx.state === 'interrupted')) {
+    const old = A.ctx; A.ctx = null;
+    try { await old.close(); } catch { /* ignore */ }
+  }
   const s = SETTINGS || await settings();
+  if (generation !== A.generation) throw new Error('Microphone start cancelled.');
   const audio = { echoCancellation: !!s.echoCancellation, noiseSuppression: false, autoGainControl: false };
   // Desktop: ask for both channels, so a mic on input 2 of an audio interface isn't lost (the
   // detector listens to whichever channel has the voice). iPhone: leave it alone; AirPods and
@@ -158,17 +182,30 @@ async function startMic() {
   if (!IS_IOS) audio.channelCount = { ideal: 2 };
   const want = preferredMicId();
   if (want) audio.deviceId = { ideal: want };   // ideal, not exact: falls back if it's unplugged
-  A.stream = await navigator.mediaDevices.getUserMedia({ audio });
-  A.stream.getAudioTracks()[0]?.addEventListener('ended', () => micChanged());
+  const stream = await navigator.mediaDevices.getUserMedia({ audio });
+  if (generation !== A.generation) {
+    stream.getTracks().forEach(t => t.stop());
+    throw new Error('Microphone start cancelled.');
+  }
+  A.stream = stream;
+  const track = stream.getAudioTracks()[0];
+  for (const event of ['mute', 'unmute', 'ended']) track.addEventListener(event, () => {
+    if (A.stream !== stream) return;
+    A.filter = null; A.smooth = null; A.gate?.reset(); A.level = 0;
+    micChanged();
+  });
   A.clipAt = 0;
   const ctx = await audioCtx();
-  const src = ctx.createMediaStreamSource(A.stream);
+  if (generation !== A.generation) throw new Error('Microphone start cancelled.');
+  if (ctx.state !== 'running') throw new Error('Audio is paused. Return to this tab and try again.');
+  const src = ctx.createMediaStreamSource(stream);
   A.node = new AudioWorkletNode(ctx, 'pitch-processor');
   const sink = ctx.createGain(); sink.gain.value = 0;
   src.connect(A.node); A.node.connect(sink); sink.connect(ctx.destination);
   A.gate = createJumpGate(); A.smooth = null; A.filter = null;
   A.lastFrameAt = performance.now(); A.level = 0;
   A.node.port.onmessage = e => {
+    if (track.muted || track.readyState !== 'live') return;
     A.lastFrameAt = performance.now(); A.level = e.data.rms || 0;
     if (e.data.peak >= 0.98) A.clipAt = A.lastFrameAt;   // the mic or interface gain is too high
     A.raw.forEach(fn => fn(e.data));   // unfiltered frames (the voice range profile does its own checks)
@@ -196,6 +233,7 @@ async function startMic() {
 
 // Close the mic but keep whoever's listening, so a restart carries straight on.
 function teardownMic() {
+  A.generation++; A.opening = null;
   A.stream?.getTracks().forEach(t => t.stop());
   // Detach the old detector too: a disconnected worklet keeps running and posting silent frames,
   // which interleaved with the next page's frames and broke runs of steady pitch.
@@ -210,16 +248,14 @@ function stopMic() {
   setAudioSession('auto');
 }
 
-async function restartMic() { teardownMic(); return startMic(); }
-
 // ---------------------------------------------------------------- mic button (header, every page)
 // Off: tap to open the mic before you press play. On: a live level bar shows it hearing you; tap
 // to close it. If it stops sending (dropped AirPods, an interruption) it turns red: tap to reopen,
 // no page reload needed.
 function micState() {
   if (!A.stream) return 'off';
-  if (!micAlive() || performance.now() - (A.lastFrameAt || 0) > 1500) return 'stuck';
-  if (performance.now() - (A.clipAt || 0) < 1500) return 'clip';
+  if (!micAlive()) return 'stuck';
+  if (A.clipAt && performance.now() - A.clipAt < 1500) return 'clip';
   return 'on';
 }
 function micChanged() { drawMicBtn(); }
@@ -231,7 +267,7 @@ function drawMicBtn() {
     const name = currentMicLabel();
     b.title = st === 'off' ? 'Start the microphone'
       : st === 'on' ? `Mic on${name ? ` (${name})` : ''}: tap to stop`
-      : st === 'clip' ? 'The mic is clipping: turn the gain down on the mic or interface, or back off a little'
+      : st === 'clip' ? 'Mic peaks are near the input limit. If notes cut out, try a lower input gain or another microphone.'
       : 'Mic stopped hearing you: tap to restart';
     b.querySelector('span').textContent = st === 'off' ? 'Start mic' : st === 'on' ? 'Mic on' : st === 'clip' ? 'Too loud' : 'Restart mic';
   }
@@ -241,9 +277,9 @@ function drawMicBtn() {
   if (b) {
     drawMicBtn();
     const bar = b.querySelector('i');
-    // level as a share of a loud-ish voice (-20 dB full scale), on a dB scale so quiet singing still shows
+    // Keep headroom above −20 dB so the meter still moves during loud singing.
     const db = A.level > 1e-4 ? 20 * Math.log10(A.level) : -80;
-    bar.style.width = (b.dataset.state === 'on' || b.dataset.state === 'clip' ? clamp((db + 60) / 40, 0, 1) * 100 : 0) + '%';
+    bar.style.width = (b.dataset.state === 'on' || b.dataset.state === 'clip' ? clamp((db + 60) / 60, 0, 1) * 100 : 0) + '%';
   }
   requestAnimationFrame(micBtnLoop);
 })();
@@ -254,7 +290,8 @@ document.addEventListener('click', async e => {
   try {
     if (st === 'on' || st === 'clip') { teardownMic(); setAudioSession('auto'); return; }
     b.disabled = true;
-    await (st === 'stuck' ? restartMic() : startMic());
+    await startMic();
+    if (micState() === 'stuck') return toast('Check that Safari has the microphone unmuted.', 6000);
     toast(st === 'stuck' ? 'Mic restarted' : 'Mic on. Sing a note: the bar should move.');
   } catch (err) {
     toast(err.name === 'NotAllowedError' ? 'Microphone permission was refused. Allow it in Safari\'s settings for this site.' : 'Mic error: ' + err.message, 6000);
@@ -264,10 +301,15 @@ document.addEventListener('click', async e => {
 // A mic plugged in or out while the app is open. If the chosen mic has just appeared and we're
 // on another one, or the one we're on has gone, switch without a reload.
 navigator.mediaDevices?.addEventListener?.('devicechange', async () => {
-  if (!A.stream) return;
+  const stream = A.stream;
+  if (!stream || A.opening) return;
   const mics = await listMics(), want = preferredMicId();
-  const on = A.stream.getAudioTracks()[0]?.getSettings?.().deviceId;
-  const gone = on && !mics.some(m => m.deviceId === on);
+  if (stream !== A.stream) return;
+  const track = stream.getAudioTracks()[0];
+  const on = track?.getSettings?.().deviceId;
+  // listMics omits system aliases, and Safari may return an empty device list.
+  const gone = track?.readyState === 'ended' ||
+    (on && !['default', 'communications'].includes(on) && mics.length && !mics.some(m => m.deviceId === on));
   const back = want && on !== want && mics.some(m => m.deviceId === want);
   if (gone || back) {
     try { await restartMic(); toast(`Mic switched to ${currentMicLabel() || 'the default mic'}`); } catch { micChanged(); }
@@ -592,7 +634,7 @@ class Practice {
     if (this.useLine && this.lineSrc !== tg.contour) { this.line = smoothLine(tg.contour); this.lineSrc = tg.contour; }
     // Your loudness is shown against your own loud singing on this device (remembered between runs).
     this.loudPeak = loudRef(); this.loudSung = []; this._ld = null;
-    this.octVotes = []; this.oct = this.lastOct || 0;   // start from last run's octave: no spike on the first note
+    this.oct = 0; this.pendingOct = null; this.current = null;
     const lead = 0.15;
     this.startCtx = ctx.currentTime + lead; this.startPos = from;
     this.master = ctx.createGain(); this.master.connect(ctx.destination);
@@ -640,7 +682,6 @@ class Practice {
     if (this.playing) return;
     this.isMelody = isMelody;
     this.target.notes = notes;
-    if (shift !== this.shift) this.lastOct = 0;   // notes moved octave: relearn where you sing
     this.shift = shift;
     this.contourShift = contourShift;
     this.notes = notes.map(n => ({ ...n, midi: n.midi + shift, frames: [], result: null }));
@@ -648,6 +689,37 @@ class Practice {
   }
 
   setVolume(key, v) { const g = this['gain_' + key]; if (g) g.gain.value = v; }
+
+  // Keep the same display octave through slides, rests and changes of target.
+  // A voice halfway between two octaves (e.g. E♭3 against A3) can cross the
+  // rounding boundary repeatedly without actually changing register.
+  trackOctave(f, note) {
+    if (!note || f.midi === null) { this.pendingOct = null; return; }
+    const delta = f.midi - (note.midi + this.tune);
+    const oct = Math.round(delta / 12);
+    if (oct === this.oct || Math.abs(delta - 12 * oct) > 2) {
+      this.pendingOct = null;
+      return;
+    }
+
+    // Require 150 ms near the new octave on the mic clock, independent of
+    // playback speed. Never combine evidence across an interruption.
+    const p = this.pendingOct;
+    if (!p || p.oct !== oct || f.t - p.last > 0.05) {
+      this.pendingOct = { oct, start: f.t, last: f.t, index: this.trail.length };
+      return;
+    }
+    p.last = f.t;
+    if (f.t - p.start < 0.15) return;
+    this.oct = oct;
+    this.pendingOct = null;
+    // Move the start of the confirmed note with it so it isn't drawn twice,
+    // an octave apart. Measured MIDI, timing and score inputs stay untouched.
+    for (let i = p.index; i < this.trail.length; i++) {
+      const frame = this.trail[i];
+      frame.show = frame.midi - 12 * oct;
+    }
+  }
 
   onFrame(f) {
     if (!this.playing) return;
@@ -662,21 +734,8 @@ class Practice {
     const cl = this.useLine && cb !== null ? this.lineCents(f.midi, t, n, s) : null;
     const c = cl ?? cb;
     if (n && t >= this.section.from) n.frames.push({ dt: t - n.t0, c, cb, line: cl !== null, rms: f.rms });
-    // Which octave you're singing in, relative to the notes: a vote over the last ~0.5 s of sung
-    // notes. A man singing along in the original singer's octave over an "octave down" part
-    // reads +1, and so does anyone singing the melody up an octave.
-    if (n && f.midi !== null) {
-      this.octVotes.push(Math.round((f.midi - (n.midi + this.tune)) / 12));
-      if (this.octVotes.length > 50) this.octVotes.shift();
-      const tally = {};
-      for (const v of this.octVotes) tally[v] = (tally[v] || 0) + 1;
-      const [best, cnt] = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
-      if (cnt >= this.octVotes.length * 0.6 && this.octVotes.length >= 10) this.oct = this.lastOct = +best;
-    }
-    // Draw your line in the notes' octave, between notes too. Before this, only frames over a
-    // note were folded down, so every gap and every early start shot off the top of the chart.
-    let show = f.midi === null ? null : f.midi - 12 * this.oct;
-    if (show !== null && s.octaveFree && n) show = n.midi + this.tune + cb / 100;   // folded into the block's octave
+    this.trackOctave(f, n);
+    const show = f.midi === null ? null : f.midi - 12 * this.oct;
     // loudness in dB (mic full scale), lightly smoothed; drawn in the band under the melody
     const db = f.rms > 1e-4 ? 20 * Math.log10(f.rms) : null;
     this._ld = db === null ? null : this._ld == null ? db : this._ld * 0.6 + db * 0.4;
@@ -848,14 +907,25 @@ class Practice {
     // left labels
     g.fillStyle = 'rgba(200,205,220,0.7)';
     for (let m = mLo; m <= mHi; m++) if (rowH > 9 && y(m) < PH - 5 && (((m % 12) + 12) % 12 === 0 || rowH > 16) && ![1, 3, 6, 8, 10].includes(((m % 12) + 12) % 12)) g.fillText(noteName(m), 4, y(m));
-    // HUD
+    this.drawPitchReadout(now, s);
+  }
+
+  drawPitchReadout(now, s) {
     const cur = this.playing ? this.current : null;
     if (cur && cur.midi !== null) {
-      const c = cur.c;
-      const o = cur.oct || 0;
-      // Singing a whole octave off (not octave-free): say that, not "+1200¢ aim lower"
-      const offOct = !s.octaveFree && o !== 0 && c !== null;
-      const cc = offOct ? c - 1200 * o : c;
+      // Show the measured note while a change is pending. Don't give advice
+      // based on the previous octave during those first 150 ms.
+      const o = this.pendingOct ? 0 : cur.oct;
+      const offOct = !s.octaveFree && o !== 0 && cur.c !== null;
+      let cc = cur.c;
+      if (this.pendingOct && !s.octaveFree) cc = null;
+      else if (offOct) cc -= 1200 * o;
+      else if (s.octaveFree && cc !== null && !this.pendingOct) {
+        // Scoring wraps at ±600 cents. Unwrap for the arrow so its direction
+        // matches the displayed line on both sides of the halfway point.
+        const shownCents = (cur.midi - 12 * o - cur.n.midi - this.tune) * 100;
+        cc += 1200 * Math.round((shownCents - cc) / 1200);
+      }
       const word = cc === null ? '' : Math.abs(cc) <= s.greenCents ? 'on it' : cc > 0 ? 'aim lower' : 'aim higher';
       const octWord = o === 0 ? '' : `${Math.abs(o) === 1 ? 'an octave' : Math.abs(o) + ' octaves'} ${o > 0 ? 'above' : 'below'} the line`;
       const line2 = cc === null ? octWord
@@ -1136,11 +1206,12 @@ function estimateDelay(frames, onsets, maxDelay = 1.0) {
   const pct = (a, q) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0; };
   const pre = frames.filter(f => f.t < -0.3).map(f => f.rms);         // the count-in: mostly room noise
   const all = frames.map(f => f.rms);
-  const floor = Math.max(0.0015, pct(pre.length > 20 ? pre : all, 0.3));
+  const floor = Math.max(0.0003, pct(pre.length > 20 ? pre : all, 0.3));
   const peak = pct(all, 0.98);
   const thr = Math.max(floor * 2.5, floor + 0.2 * (peak - floor), 0.004);
-  // Voice active = loud enough, or the pitch tracker hears a voice at any pitch.
-  const act = frames.map(f => f.rms > thr || (f.voiced && f.rms > Math.max(floor * 2, 0.004)));
+  // Keep the louder threshold for unpitched sounds. A confirmed soft vowel
+  // should also count here if the mic filter accepted it during practice.
+  const act = frames.map(f => f.rms > thr || (f.voiced && f.rms >= Math.max(floor * 2, SOFT_NOTE_RMS)));
   // Onsets: active after at least 70 ms of quiet; ignore anything within 180 ms of the last.
   const starts = [];
   let quiet = 99, last = -9;
@@ -1210,10 +1281,13 @@ function timingCheck() {
       });
       const end = start + onsets[onsets.length - 1] + 1.6;
       const beatEl = wrap.querySelector('#tc-beat');
-      await new Promise(done => {
+      const stream = A.stream;
+      const finished = await new Promise(done => {
         const tick = () => {
           const t = ctx.currentTime;
-          if (t >= end) return done();
+          // Allow the input to settle during the count-in after a route change.
+          if (stream !== A.stream || ctx.state !== 'running' || (t >= start && !micAlive())) return done(false);
+          if (t >= end) return done(true);
           if (t < t0) beatEl.textContent = '·';
           else if (t < start) beatEl.textContent = String(Math.floor((t - t0) / CHECK_BEAT) + 1);
           else beatEl.textContent = '•';   // no per-beat flashing: it would run ahead of Bluetooth audio
@@ -1222,11 +1296,15 @@ function timingCheck() {
         tick();
       });
       off(); off = null; out.disconnect();
+      if (!finished) {
+        intro('<p class="err">The microphone was interrupted or changed. Check your headphones and try again.</p>');
+        return;
+      }
       const est = estimateDelay(frames, onsets);
       try { localStorage.setItem('vl-timing-last', JSON.stringify({ at: Date.now(), d: est.d, matched: est.matched, inGaps: est.inGaps, heard: est.heard, peak: est.peak, floor: est.floor, frames: frames.length })); } catch { /* ignore */ }
       if (est.d === null || est.matched < 5 || est.inGaps > 2) {
         const why = !frames.length ? 'The microphone sent nothing at all. Check the browser has mic permission, then try again.'
-          : est.peak < est.floor * 2.5 || est.peak < 0.004 ? `The mic barely picked you up (level ${(est.peak * 1000).toFixed(1)}, background ${(est.floor * 1000).toFixed(1)}). With AirPods the AirPods' own mic is used: sing a little louder, and check Echo cancellation is off in Settings (it can mute short sounds).`
+          : est.peak < est.floor * 2.5 || est.peak < SOFT_NOTE_RMS ? 'The mic barely picked you up. Use Test mic in Settings to check the input and sing a little louder. With headphones, leave Echo cancellation off.'
           : est.inGaps > 2 ? `Heard sound in ${est.inGaps} of the gaps as well as on the beeps, so the timing could fit more than one way. Sing only on the beeps and keep the gaps silent (and if the room is noisy, try somewhere quieter).`
           : `Heard ${est.heard} “da”${est.heard === 1 ? '' : 's'}, but only ${est.matched} of ${onsets.length} lined up with the beeps (needs 5). Sing one short “da” per beep and stay quiet in the gaps.`;
         intro(`<p class="err">Couldn’t measure that one. ${esc(why)}</p>`);
@@ -2504,7 +2582,7 @@ route(/^\/settings$/, async () => {
         <span class="small dim">Hearing</span><span id="mcInfo" class="small">…</span>
         <span></span><span id="mcTip" class="small"></span>
       </div>
-      <p class="small dim">Each phone or computer remembers its own mic. On iPhone the list is short: connect AirPods and they're used automatically. On a computer pick your desk mic here, not the webcam. A mic on input 2 of an audio interface works too. Test it, sing a comfortable note, and follow the tip.</p>
+      <p class="small dim">Connect AirPods before starting the mic. Tap Test mic, pause briefly, then sing a phrase at your usual volume and repeat it louder. Check whether the note drops out when the peak reaches 0 dB. If Safari offers Mic Mode, try Standard.</p>
     </div>
     <h2>Timing on this device</h2>
     <div class="card">
@@ -2577,38 +2655,52 @@ route(/^\/settings$/, async () => {
     toast(`Mic: ${currentMicLabel() || pick.selectedOptions[0].textContent}`);
   };
   let mcOff = [], mcRaf = 0, mcOpened = false;   // close the mic on leaving only if the test opened it
-  const mc = { floor: 1, peakDb: -99, clip: 0, ch: 0, note: null, voiced: 0, frames: 0 };
   function mcStop() { mcOff.forEach(f => f()); mcOff = []; cancelAnimationFrame(mcRaf); }
   $('#micTest').onclick = async () => {
     const wasOn = !!A.stream;
     try { await startMic(); } catch (e) { return toast(e.name === 'NotAllowedError' ? 'Microphone permission was refused.' : 'Mic error: ' + e.message, 6000); }
     fillMics();   // names only show once the mic's been allowed
     if (!wasOn) mcOpened = true;
-    mcStop(); Object.assign(mc, { floor: 1, peakDb: -99, clip: 0, note: null, voiced: 0, frames: 0 });
+    mcStop();
+    const mc = { floor: 1, levelDb: -99, peak: 0, peakAt: 0, ch: 0, note: null, voiced: 0, frames: 0 };
     $('#micCheck').hidden = false;
     mcOff.push(onRawPitch(f => {
       mc.floor = Math.min(mc.floor * 1.003, Math.max(f.rms, 1e-5));   // quietest recent level = the room
       const db = 20 * Math.log10(Math.max(f.rms, 1e-5));
-      mc.peakDb = Math.max(mc.peakDb - 0.15, db);
-      if (f.peak >= 0.98) mc.clip = performance.now();
+      mc.levelDb = Math.max(mc.levelDb - 0.15, db);
+      // Hold the raw peak long enough to read it after the loud phrase.
+      if (f.peak >= mc.peak || f.t - mc.peakAt >= 2 || f.t < mc.peakAt) {
+        mc.peak = f.peak; mc.peakAt = f.t;
+      }
       mc.ch = f.ch || 0; mc.frames++;
     }));
     mcOff.push(onPitch(f => { if (f.midi !== null) { mc.note = f.midi; mc.voiced = performance.now(); } }));
     const pct = db => clamp((db + 70) / 70, 0, 1) * 100;
     (function draw() {
-      const floorDb = 20 * Math.log10(mc.floor), now = performance.now();
-      $('#mcLvl').style.width = pct(mc.peakDb) + '%';
+      const floorDb = 20 * Math.log10(mc.floor), peakDb = 20 * Math.log10(Math.max(mc.peak, 1e-5));
+      const now = performance.now();
+      $('#mcLvl').style.width = pct(mc.levelDb) + '%';
       $('#mcFloor').style.left = pct(floorDb) + '%';
-      const singing = now - mc.voiced < 400;
+      const singing = mc.note !== null && now - mc.voiced < 400;
       const set = A.stream?.getAudioTracks()[0]?.getSettings?.() || {};
-      $('#mcInfo').textContent = `${currentMicLabel() || 'mic'}${set.channelCount > 1 ? ` · input ${mc.ch + 1} of ${set.channelCount}` : ''}${set.sampleRate ? ` · ${Math.round(set.sampleRate / 1000)} kHz` : ''} · room ${Math.round(floorDb)} dB · you ${Math.round(mc.peakDb)} dB${singing ? ` · ${noteName(mc.note)}` : ''}`;
-      const gap = mc.peakDb - floorDb;
-      const [tone, tip] = mc.frames < 50 ? ['', 'Listening…']
-        : now - mc.clip < 2000 ? ['red', 'Clipping. Turn the gain down on the mic or interface until loud notes stop doing this.']
+      const processing = [set.echoCancellation && 'echo cancellation', set.noiseSuppression && 'noise suppression', set.autoGainControl && 'auto gain'].filter(Boolean);
+      $('#mcInfo').textContent = [
+        currentMicLabel() || 'mic',
+        set.channelCount > 1 && `input ${mc.ch + 1} of ${set.channelCount}`,
+        set.sampleRate && `${Math.round(set.sampleRate / 1000)} kHz`,
+        `room ${Math.round(floorDb)} dB`, `you ${Math.round(mc.levelDb)} dB`, `peak ${peakDb.toFixed(1)} dB`,
+        singing && noteName(mc.note), processing.length && processing.join(', ') + ' on',
+      ].filter(Boolean).join(' · ');
+      const gap = mc.levelDb - floorDb;
+      const [tone, tip] = micState() === 'stuck' ? ['red', 'Microphone interrupted. Check that Safari has the mic unmuted, then tap Restart mic.']
+        : !A.stream ? ['', 'Tap Test mic to start listening.']
+        : mc.frames < 50 ? ['', 'Listening…']
+        : mc.peak >= 0.98 ? ['red', 'A peak nearly filled the input range. If notes cut out, lower the mic gain if available or try the same phrase with a different mic.']
+        : peakDb > -3 ? ['amber', 'Peaks are close to the input limit. Check that the note follows your loudest vowels.']
         : floorDb > -45 ? ['amber', 'The room is noisy for this mic (fan, computer, hum). Move away from it, or bring the mic closer and turn the gain down.']
-        : mc.peakDb < -40 ? ['', 'Sing a comfortable note. If the bar barely moves, turn the gain up or get closer to the mic.']
+        : singing && mc.levelDb < -40 ? ['green', 'Soft but clear. Check that the note follows your voice.']
+        : mc.levelDb < -40 ? ['', 'Sing a comfortable note. If the bar barely moves, turn the gain up or get closer to the mic.']
         : gap < 20 ? ['amber', 'Your voice is only a little louder than the room. Get closer to the mic or turn the gain up.']
-        : mc.peakDb > -6 ? ['amber', 'Close to clipping on loud notes. A bit less gain gives you headroom.']
         : ['green', singing ? 'Good level. The note shown should match what you sing.' : 'Good level.'];
       $('#mcTip').textContent = tip; $('#mcTip').style.color = tone ? `var(--${tone})` : '';
       mcRaf = requestAnimationFrame(draw);
@@ -2623,7 +2715,13 @@ route(/^\/settings$/, async () => {
     form.querySelectorAll('input').forEach(i => { patch[i.name] = i.type === 'checkbox' ? i.checked : Number(i.value); });
     form.querySelectorAll('select').forEach(i => { patch[i.name] = i.value; });
     if (patch.amberCents <= patch.greenCents) return toast('Amber has to be wider than green');
-    await saveSettings(patch); toast('Saved');
+    const stream = A.stream;
+    const reopen = stream && patch.echoCancellation !== SETTINGS.echoCancellation;
+    await saveSettings(patch);
+    if (reopen && A.stream === stream) {
+      try { await restartMic(); } catch (e) { return toast('Saved. Mic error: ' + e.message); }
+    }
+    toast('Saved');
   };
 }, 'settings');
 
