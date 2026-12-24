@@ -169,6 +169,7 @@ function micPage() {
   };
   const ctx = vm.createContext({
     window: new EventTarget(), navigator: { userAgent: 'iPhone', mediaDevices, audioSession: {} },
+    localStorage: { getItem: () => null },
     document: { addEventListener() {}, getElementById() {}, querySelector() {}, dispatchEvent() {} },
     Event,
     requestAnimationFrame() {}, performance: { now: () => ctx.now }, now: 100,
@@ -194,7 +195,8 @@ function micPage() {
 
 // Feed measured MIDI to the real practice display and scorer without a canvas.
 function pitchDisplay(octaveFree, rate = 1) {
-  const player = vm.runInContext('Object.create(Practice.prototype)', micPage());
+  const ctx = micPage();
+  const player = vm.runInContext('Object.create(Practice.prototype)', ctx);
   const settings = { octaveFree, greenCents: 25, amberCents: 50 };
   Object.assign(player, {
     opts: { settings }, playing: true, startPos: 0, startCtx: 0, latency: 0, rate,
@@ -210,7 +212,7 @@ function pitchDisplay(octaveFree, rate = 1) {
     }
     return player.hud.innerHTML;
   }
-  return { player, sing };
+  return { player, sing, ctx };
 }
 
 test('sliding from E♭3 to E3 under A3 never flips the line or reverses the advice', () => {
@@ -242,20 +244,122 @@ test('brief octave offsets separated by silence or a change of target do not acc
   assert.ok(player.trail.every(f => f.show === f.midi));
 });
 
-test('confirmed octave offsets align the full trace and preserve strict and any-octave scoring', () => {
+test('a C♯4 held through A4–B4–A4 never jumps up or reverses the advice', () => {
+  for (const anyOctave of [false, true]) {
+    const { player, sing } = pitchDisplay(anyOctave);
+    // Around 6.33 s in the screen recording, B4 briefly brings the voice
+    // within two semitones of a full octave below the target.
+    player.notes = [
+      { midi: 69, t0: 0, t1: 0.3, frames: [] },
+      { midi: 71, t0: 0.3, t1: 0.48, frames: [] },
+      { midi: 69, t0: 0.48, t1: 1, frames: [] },
+    ];
+    for (let i = 0; i < 80; i++) {
+      const text = sing(60.9);
+      assert.match(text, /aim higher/);
+      assert.doesNotMatch(text, /octave/);
+      assert.equal(player.trail.at(-1).show, 60.9);
+    }
+    assert.ok(player.trail.every(f => f.show === f.midi));
+  }
+});
+
+test('a rest clears the octave hint and the next D4 and E♭4 stay in their own register', () => {
+  for (const anyOctave of [false, true]) {
+    const { player, sing } = pitchDisplay(anyOctave);
+    player.notes[0].midi = 69;
+    assert.match(sing(57, 30), /an octave below/);
+    sing(null, 25);
+    player.notes[0].t0 = 0.8;
+    assert.doesNotMatch(sing(62, 25), /octave/);
+    assert.match(sing(63, 30), /aim higher/);
+    assert.ok(player.trail.slice(55).every(f => f.show === f.midi));
+  }
+});
+
+test('brief spaces between chart blocks cannot reassign a held note to another octave', () => {
+  const { player, sing } = pitchDisplay(true);
+  player.notes = [
+    { midi: 69, t0: 0, t1: 0.3, frames: [] },
+    { midi: 71, t0: 0.35, t1: 0.6, frames: [] },
+  ];
+  sing(61, 60);
+  assert.ok(player.trail.every(f => f.show === 61));
+});
+
+test('a gradual octave slide still scores and reads as on target with Any octave counts', () => {
+  const { player, sing } = pitchDisplay(true);
+  for (let i = 0; i < 60; i++) sing(45 + i / 5);
+  assert.match(sing(57, 20), /on it/);
+  assert.equal(player.notes[0].frames.at(-1).c, 0);
+});
+
+test('strict practice never redraws a pitch when a slide returns to the target octave', () => {
+  const { player, sing } = pitchDisplay(false);
+  player.notes[0].midi = 64;
+  assert.match(sing(52, 25), /an octave below.*aim higher/);
+  for (let i = 0; i < 42; i++) {
+    const midi = Math.min(64, 57 + i * 0.4);
+    const text = sing(midi);
+    assert.doesNotMatch(text, /aim lower|octave/);
+    assert.equal(player.trail.at(-1).show, midi);
+  }
+  assert.ok(player.trail.every(f => f.show === f.midi));
+  assert.match(sing(64), /on it/);
+});
+
+test('auto zoom includes the measured octave smoothly and respects a manual zoom', () => {
+  for (const midi of [45, 69]) {
+    const { player, sing, ctx } = pitchDisplay(false);
+    player.H = 420;
+    const bounds = () => Array.from(player.viewRange(0, 2));
+    const initial = bounds();
+    assert.ok(midi < initial[0] || midi > initial[1]);
+    let last = initial;
+    for (let i = 0; i < 50; i++) {
+      sing(midi);
+      ctx.now += 10;
+      const next = bounds();
+      assert.ok(next.every((v, j) => Math.abs(v - last[j]) < 1));
+      last = next;
+    }
+    assert.ok(last[0] < midi && last[1] > midi);
+    assert.ok(last[0] < 57 && last[1] > 57);
+    ctx.localStorage.getItem = () => '11';
+    assert.deepEqual(bounds(), initial);
+  }
+});
+
+test('only Any octave counts aligns the trace, preserving both scoring modes', () => {
   for (const anyOctave of [false, true]) for (const octave of [-1, 1]) {
     const { player, sing } = pitchDisplay(anyOctave, 0.5);
     const midi = 57 + octave * 12;
     const text = sing(midi, 18);
     assert.match(text, octave < 0 ? /an octave below/ : /an octave above/);
     assert.equal(player.oct, octave);
-    assert.ok(player.trail.every(f => f.show === 57 && f.midi === midi));
+    const shown = anyOctave ? 57 : midi;
+    assert.ok(player.trail.every(f => f.show === shown && f.midi === midi));
+    if (!anyOctave) assert.match(text, octave < 0 ? /aim higher/ : /aim lower/);
     assert.ok(player.notes[0].frames.every(f => f.c === (anyOctave ? 0 : 1200 * octave)));
+    const start = player.trail.length;
     assert.doesNotMatch(sing(57, 5), /aim higher|aim lower|an octave/);
     assert.match(sing(57, 15), /on it/);
     assert.equal(player.oct, 0);
-    assert.ok(player.trail.every(f => f.show === 57));
+    assert.ok(player.trail.slice(0, start).every(f => f.show === shown));
+    assert.ok(player.trail.slice(start).every(f => f.show === 57));
   }
+});
+
+test('the closing octave warning follows the take, not the last note or rest', () => {
+  const { player, sing } = pitchDisplay(false);
+  const offset = () => player.dominantOctave(player.notes[0].frames.filter(f => f.cb !== null));
+  sing(57, 120);
+  sing(45, 25);
+  assert.equal(offset(), 0);
+  sing(45, 160);
+  sing(null, 30);
+  assert.equal(player.oct, 0);
+  assert.equal(offset(), -1);
 });
 
 test('timing check accepts soft confirmed syllables and ignores equally quiet noise', () => {

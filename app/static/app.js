@@ -634,7 +634,7 @@ class Practice {
     if (this.useLine && this.lineSrc !== tg.contour) { this.line = smoothLine(tg.contour); this.lineSrc = tg.contour; }
     // Your loudness is shown against your own loud singing on this device (remembered between runs).
     this.loudPeak = loudRef(); this.loudSung = []; this._ld = null;
-    this.oct = 0; this.pendingOct = null; this.current = null;
+    this.oct = 0; this.octaveRun = null; this.current = null; this.voicePad = null;
     const lead = 0.15;
     this.startCtx = ctx.currentTime + lead; this.startPos = from;
     this.master = ctx.createGain(); this.master.connect(ctx.destination);
@@ -690,35 +690,40 @@ class Practice {
 
   setVolume(key, v) { const g = this['gain_' + key]; if (g) g.gain.value = v; }
 
-  // Keep the same display octave through slides, rests and changes of target.
-  // A voice halfway between two octaves (e.g. E♭3 against A3) can cross the
-  // rounding boundary repeatedly without actually changing register.
+  // An octave hint describes the current note. Never use it to move the
+  // trace: even a stationary C♯4 can start looking an octave low when the
+  // target briefly moves from A4 to B4.
   trackOctave(f, note) {
-    if (!note || f.midi === null) { this.pendingOct = null; return; }
-    const delta = f.midi - (note.midi + this.tune);
+    const delta = note && f.midi !== null ? f.midi - (note.midi + this.tune) : 0;
     const oct = Math.round(delta / 12);
-    if (oct === this.oct || Math.abs(delta - 12 * oct) > 2) {
-      this.pendingOct = null;
+    if (!oct || Math.abs(delta - 12 * oct) > 1) {
+      this.oct = 0;
+      this.octaveRun = null;
       return;
     }
 
     // Require 150 ms near the new octave on the mic clock, independent of
     // playback speed. Never combine evidence across an interruption.
-    const p = this.pendingOct;
+    const p = this.octaveRun;
     if (!p || p.oct !== oct || f.t - p.last > 0.05) {
-      this.pendingOct = { oct, start: f.t, last: f.t, index: this.trail.length };
+      this.oct = 0;
+      this.octaveRun = { oct, start: f.t, last: f.t };
       return;
     }
     p.last = f.t;
-    if (f.t - p.start < 0.15) return;
-    this.oct = oct;
-    this.pendingOct = null;
-    // Move the start of the confirmed note with it so it isn't drawn twice,
-    // an octave apart. Measured MIDI, timing and score inputs stay untouched.
-    for (let i = p.index; i < this.trail.length; i++) {
-      const frame = this.trail[i];
-      frame.show = frame.midi - 12 * oct;
-    }
+    if (f.t - p.start >= 0.15) this.oct = oct;
+  }
+
+  // Only fold the trace when the singer opted into octave matching. Choose
+  // the register at a phrase onset or a large leap, not mid-slide.
+  displayOctave(f, note, prev) {
+    if (!this.opts.settings.octaveFree || f.midi === null) return 0;
+    if (!note) return prev?.displayOct ?? 0;
+    if (prev?.target != null && Math.abs(f.midi - prev.midi) < 7 &&
+        Math.abs(note.midi - prev.target) < 7) return prev.displayOct;
+    const delta = f.midi - (note.midi + this.tune);
+    const oct = Math.round(delta / 12);
+    return Math.abs(delta - 12 * oct) <= 3 ? oct : 0;
   }
 
   onFrame(f) {
@@ -735,14 +740,17 @@ class Practice {
     const c = cl ?? cb;
     if (n && t >= this.section.from) n.frames.push({ dt: t - n.t0, c, cb, line: cl !== null, rms: f.rms });
     this.trackOctave(f, n);
-    const show = f.midi === null ? null : f.midi - 12 * this.oct;
+    // A gap between chart blocks needn't be a break in the sung phrase.
+    const prev = this.current?.midi != null && f.t - this.current.t <= 0.05 ? this.current : null;
+    const displayOct = this.displayOctave(f, n, prev);
+    const show = f.midi === null ? null : f.midi - 12 * displayOct;
     // loudness in dB (mic full scale), lightly smoothed; drawn in the band under the melody
     const db = f.rms > 1e-4 ? 20 * Math.log10(f.rms) : null;
     this._ld = db === null ? null : this._ld == null ? db : this._ld * 0.6 + db * 0.4;
     if (this._ld !== null && f.midi !== null) { this.loudPeak = Math.max(this.loudPeak, this._ld); this.loudSung.push(this._ld); }
     this.trail.push({ t, midi: f.midi, show, c, onNote: !!n, rms: f.rms, ld: this._ld });
     this.opts.onFrame?.(f, t, n, c);
-    this.current = { midi: f.midi, c, n, oct: this.oct };
+    this.current = { t: f.t, midi: f.midi, show, displayOct, c, target: n?.midi ?? prev?.target };
     // grade notes that have finished
     for (const m of this.notes) if (!m.result && m.t1 < t && m.t0 >= this.section.from && m.frames.length) this.grade(m, s);
   }
@@ -768,6 +776,21 @@ class Practice {
     return best;
   }
 
+  // Base the end-of-take warning on the voiced frames that were graded.
+  // A last-second slip or a trailing rest shouldn't decide it.
+  dominantOctave(frames) {
+    if (frames.length < 100) return 0;
+    const counts = new Map();
+    for (const f of frames) {
+      const oct = Math.round(f.cb / 1200);
+      if (!oct || Math.abs(f.cb - 1200 * oct) > 100) continue;
+      const count = (counts.get(oct) || 0) + 1;
+      if (count > frames.length / 2) return oct;
+      counts.set(oct, count);
+    }
+    return 0;
+  }
+
   async stop(finished = false) {
     if (!this.playing) return null;
     const reached = Math.min(this.now() - (this.latency || 0) * this.rate, this.section.to);
@@ -780,9 +803,6 @@ class Practice {
     this.unsub?.();
     const s = this.opts.settings;
     for (const m of this.notes) if (!m.result && m.t0 >= this.section.from && m.t1 <= reached && m.frames.length) this.grade(m, s);
-    if (!s.octaveFree && this.oct && reached - this.section.from > 5) {
-      toast(`You sang ${Math.abs(this.oct) === 1 ? 'an octave' : Math.abs(this.oct) + ' octaves'} ${this.oct > 0 ? 'above' : 'below'} the notes, so they scored as misses. Change "Sing it" to match where you sing, or tick "Any octave counts".`, 9000);
-    }
     let take = null, takeSync = null;
     if (this.recorder) {
       takeSync = { lead: +(this.startCtx + (this.latency || 0) - this.recAt).toFixed(3), rate: this.rate };
@@ -799,6 +819,10 @@ class Practice {
     // the same run scored on the blocks, and how much of your singing the singer's line judged
     const blockScore = totalDur && this.useLine ? 100 * graded.reduce((a, n) => a + (n.resultBlock || n.result).score * (n.t1 - n.t0), 0) / totalDur : score;
     const sungFr = graded.flatMap(n => n.frames.filter(f => f.cb !== null));
+    const oct = !s.octaveFree && reached - this.section.from > 5 && this.dominantOctave(sungFr);
+    if (oct) {
+      toast(`Most of your singing was ${Math.abs(oct) === 1 ? 'an octave' : Math.abs(oct) + ' octaves'} ${oct > 0 ? 'above' : 'below'} the notes. Change "Sing it" to match where you sing, or tick "Any octave counts".`, 9000);
+    }
     const lineShare = this.useLine && sungFr.length ? sungFr.filter(f => f.line).length / sungFr.length : 0;
     if (this.loudSung?.length > 300) {   // 3 s of singing: remember how loud "loud" is on this mic
       const v = [...this.loudSung].sort((a, b) => a - b)[Math.floor(this.loudSung.length * 0.98)];
@@ -913,17 +937,13 @@ class Practice {
   drawPitchReadout(now, s) {
     const cur = this.playing ? this.current : null;
     if (cur && cur.midi !== null) {
-      // Show the measured note while a change is pending. Don't give advice
-      // based on the previous octave during those first 150 ms.
-      const o = this.pendingOct ? 0 : cur.oct;
-      const offOct = !s.octaveFree && o !== 0 && cur.c !== null;
+      const o = this.oct;
+      const offOct = !s.octaveFree && o !== 0;
       let cc = cur.c;
-      if (this.pendingOct && !s.octaveFree) cc = null;
-      else if (offOct) cc -= 1200 * o;
-      else if (s.octaveFree && cc !== null && !this.pendingOct) {
-        // Scoring wraps at ±600 cents. Unwrap for the arrow so its direction
-        // matches the displayed line on both sides of the halfway point.
-        const shownCents = (cur.midi - 12 * o - cur.n.midi - this.tune) * 100;
+      if (s.octaveFree && cc !== null && Math.abs(cc) > s.amberCents) {
+        // Keep the arrow stable across the ±600 cent boundary. Near a
+        // matched pitch class, use the scored error even after a long slide.
+        const shownCents = (cur.show - cur.target - this.tune) * 100;
         cc += 1200 * Math.round((shownCents - cc) / 1200);
       }
       const word = cc === null ? '' : Math.abs(cc) <= s.greenCents ? 'on it' : cc > 0 ? 'aim lower' : 'aim higher';
@@ -967,7 +987,7 @@ class Practice {
     g.stroke();
   }
 
-  // The whole melody's range, padded: the most the view ever shows.
+  // The whole melody's range, padded.
   fullRange() {
     if (this._full && this._full.n === this.notes.length && this._full.shift === this.shift) return this._full.r;
     const s = this.opts.settings;
@@ -996,8 +1016,30 @@ class Practice {
     localStorage.setItem('vl.stageRows', rows >= full ? String(full + 50) : String(rows));   // "+50" = always fit
   }
 
-  // Visible pitch window, following the notes coming up so they're always on screen and readable.
+  // In auto zoom, make room for a voice outside the melody window. Ease
+  // back slowly so the scale stays stable across breaths. Respect manual zoom.
   viewRange(now, tEnd) {
+    const [lo, hi] = this.melodyRange(now, tEnd);
+    if (!this.playing || +localStorage.getItem('vl.stageRows')) {
+      this.voicePad = null;
+      return [lo, hi];
+    }
+    const pitch = this.current?.show;
+    const t = performance.now();
+    const pad = this.voicePad ??= { low: 0, high: 0, t };
+    const dt = Math.min(0.1, (t - pad.t) / 1000);
+    pad.t = t;
+    const ease = (value, needed) => {
+      const target = clamp(needed, 0, 12);
+      return value + (target - value) * (1 - Math.exp(-dt / (target > value ? 0.1 : 1)));
+    };
+    pad.low = ease(pad.low, pitch == null ? 0 : lo - pitch + 1);
+    pad.high = ease(pad.high, pitch == null ? 0 : pitch - hi + 1);
+    return [lo - pad.low, hi + pad.high];
+  }
+
+  // Follow the notes coming up so they're always on screen and readable.
+  melodyRange(now, tEnd) {
     const [flo, fhi] = this.fullRange(), rows = this.rowsShown();
     if (rows >= fhi - flo + 1) return [flo, fhi];
     // Notes from just behind the playhead to the right edge; if they don't fit, the next 2.5 s.
@@ -1006,7 +1048,7 @@ class Practice {
     if (m.length && Math.max(...m) - Math.min(...m) + 3 > rows) m = pick(now - 0.2, now + 2.5);
     let centre = this.viewCentre ?? (flo + fhi) / 2;
     if (m.length) centre = (Math.max(...m) + Math.min(...m)) / 2;
-    else if (this.current?.midi != null) centre = this.current.midi - 12 * (this.oct || 0);   // gap in the melody: keep near your voice, in the notes' octave
+    else if (this.current?.show != null) centre = this.current.show;
     centre = clamp(centre, flo + (rows - 1) / 2, fhi - (rows - 1) / 2);
     // Glide rather than jump, so the notes don't twitch about.
     const t = performance.now(), dt = Math.min(0.5, ((t - (this._vt || t)) / 1000));
