@@ -48,6 +48,21 @@ nav.tabs a { flex: 1; display: flex; flex-direction: column; align-items: center
 nav.tabs a svg.i { width: 24px; height: 24px; stroke-width: 1.8; }
 nav.tabs a.on { color: var(--accent); }
 body { padding-bottom: calc(var(--tabh) + env(safe-area-inset-bottom)); }
+.tabs-toggle { display: none; }
+@media (max-width: 759px) {
+  .tabs-toggle { display: flex; position: fixed; left: 0; bottom: env(safe-area-inset-bottom); z-index: 7;
+    width: var(--tabh); height: var(--tabh); padding: 0; flex-direction: column; gap: 2px;
+    background: transparent; color: var(--dim); font-size: 11px; }
+  .tabs-toggle svg.i { width: 24px; height: 24px; }
+  .tabs-toggle + nav.tabs { padding-left: var(--tabh); }
+  body.tabs-collapsed { --tabh: 40px; padding-bottom: env(safe-area-inset-bottom); }
+  .tabs-collapsed main { padding-bottom: calc(var(--tabh) + 8px); }
+  .tabs-collapsed nav.tabs { display: none; }
+  .tabs-collapsed .tabs-toggle { left: 8px; width: auto; flex-direction: row; padding: 0 12px 0 8px;
+    border-radius: 12px 12px 0 0; border: 1px solid var(--line); background: var(--panel2);
+    color: var(--text); font-size: 13px; }
+  .tabs-collapsed .tabs-toggle svg.i { transform: rotate(180deg); width: 18px; height: 18px; }
+}
 @media (min-width: 760px) {
   nav.tabs { position: static; background: none; border: 0; padding: 0; gap: 4px; margin-right: auto; margin-left: 20px; }
   nav.tabs a { flex: none; flex-direction: row; height: 36px; padding: 0 12px; font-size: 15px; border-radius: 10px; }

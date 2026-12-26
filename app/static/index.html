@@ -12,7 +12,7 @@
 <body>
 <header class="top">
   <a href="#/" class="brand">Vocal&nbsp;Lab</a>
-  <nav class="tabs" aria-label="Sections">
+  <nav id="sections" class="tabs" aria-label="Sections">
     <a href="#/" data-nav="songs"><svg class="i" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>Songs</a>
     <a href="#/lessons" data-nav="lessons"><svg class="i" viewBox="0 0 24 24"><path d="M4 19.5V5a2 2 0 0 1 2-2h14v15H6.5A2.5 2.5 0 0 0 4 20.5 2.5 2.5 0 0 0 6.5 23H20"/></svg>Lessons</a>
     <a href="#/practice" data-nav="practice"><svg class="i" viewBox="0 0 24 24"><path d="M2 12h3l3-8 4 16 3-8h7"/></svg>Practice</a>
@@ -23,6 +23,7 @@
 </header>
 <main id="view"></main>
 <div id="toast" hidden></div>
+<script src="/static/tabs.js"></script>
 <script src="/static/mic-filter.js"></script>
 <script src="/static/song-seek.js"></script>
 <script src="/static/app.js"></script>

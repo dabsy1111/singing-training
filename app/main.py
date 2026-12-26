@@ -1063,7 +1063,7 @@ def me():
 
 
 def versioned(html: str) -> str:
-    for name in ("style.css", "mic-filter.js", "song-seek.js", "app.js", "editor.js", "lessons.js", "course.js", "overlay.js",
+    for name in ("style.css", "tabs.js", "mic-filter.js", "song-seek.js", "app.js", "editor.js", "lessons.js", "course.js", "overlay.js",
                  "progress.js", "coach/coach.css", "coach/coach.js"):
         html = html.replace(f"/static/{name}\"", f"/static/{name}?v={VERSION}\"")
     return html.replace("</head>", f'<script>window.VL_VERSION="{VERSION}";</script>\n</head>', 1)
